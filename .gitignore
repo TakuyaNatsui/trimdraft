@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.ruff_cache/
+.venv/
+
+# 開発者の手元だけの設定
+.claude/
+CLAUDE.md

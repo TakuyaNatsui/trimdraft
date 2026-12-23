@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>trimdraft</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar" role="toolbar" aria-label="図面の操作">
+  <button type="button" id="new">新規</button>
+  <button type="button" id="open" title="図面またはDXFを開く (Ctrl+O)">開く</button>
+  <button type="button" id="save" title="保存 (Ctrl+S)">保存</button>
+  <button type="button" id="save-as" title="名前を付けて保存 (Ctrl+Shift+S)">別名で保存</button>
+  <button type="button" id="export" title="ほかのソフトで使う形式で書き出す">書き出し</button>
+  <button type="button" id="print" title="印刷。PDFにするときも、ここから (Ctrl+P)">印刷</button>
+  <span class="sep"></span>
+  <button type="button" id="undo" title="元に戻す (Ctrl+Z)">元に戻す</button>
+  <button type="button" id="redo" title="やり直す (Ctrl+Y)">やり直す</button>
+  <button type="button" id="duplicate" title="複製 (Ctrl+D)。コピーと貼り付けは Ctrl+C、Ctrl+V。PowerPointなどにも貼り付けられます">複製</button>
+  <button type="button" id="delete" title="削除 (Delete)">削除</button>
+  <span class="sep"></span>
+  <button type="button" id="fit" title="全体表示 (F)">全体表示</button>
+  <button type="button" id="sheet" title="用紙の大きさ、尺度、表題欄 (Q)">用紙: <span id="sheet-name"></span></button>
+  <span class="sep"></span>
+  <label>グリッド
+    <select id="grid-size">
+      <option value="0.5">0.5 mm</option>
+      <option value="1">1 mm</option>
+      <option value="2">2 mm</option>
+      <option value="5">5 mm</option>
+      <option value="10">10 mm</option>
+      <option value="20">20 mm</option>
+    </select>
+  </label>
+  <span role="group" aria-label="吸着">吸着
+    <label><input type="checkbox" id="grid-snap">グリッド</label>
+    <label><input type="checkbox" id="object-snap">図形</label>
+  </span>
+  <label title="結合でつなぐ端点のすき間の上限">結合のすき間
+    <input type="number" id="join-gap" min="0" max="100" step="0.05"> mm
+  </label>
+</header>
+
+<div class="bar format" role="toolbar" aria-label="書式と配置">
+  <span role="group" aria-label="線">線
+    <button type="button" class="color" id="stroke" title="線の色"><span class="swatch"></span></button>
+    <select id="line-width" title="線の太さ" aria-label="線の太さ"></select>
+    <select id="line-dash" title="線種" aria-label="線種">
+      <option value="solid">実線</option>
+      <option value="dash">破線</option>
+      <option value="dot">点線</option>
+      <option value="chain">一点鎖線</option>
+      <option value="chain2">二点鎖線</option>
+    </select>
+  </span>
+  <span role="group" aria-label="矢印">
+    <label>始点 <select id="line-start">
+      <option value="none">なし</option>
+      <option value="arrow">三角</option>
+      <option value="open">開いた矢</option>
+      <option value="diamond">ひし形</option>
+      <option value="dot">丸</option>
+    </select></label>
+    <label>終点 <select id="line-end">
+      <option value="none">なし</option>
+      <option value="arrow">三角</option>
+      <option value="open">開いた矢</option>
+      <option value="diamond">ひし形</option>
+      <option value="dot">丸</option>
+    </select></label>
+  </span>
+  <span role="group" aria-label="塗り">塗り
+    <button type="button" class="color" id="fill" title="塗りの色"><span class="swatch"></span></button>
+    <label title="ハッチング（断面を示す斜線）">ハッチ <select id="hatch">
+      <option value="none">なし</option>
+      <option value="right">右上がり</option>
+      <option value="left">左上がり</option>
+      <option value="cross">交差</option>
+    </select></label>
+  </span>
+  <span class="sep"></span>
+  <span role="group" aria-label="向き">
+    <button type="button" class="icon" data-turn="left" title="左へ90°回転">
+      <svg viewBox="0 0 24 24"><path class="area" d="M11 11h9.5v9.5H11z"/><path d="M17 6.5C10 2 4.5 7 5 15M2 12.5 5 16l3.5-3.5"/></svg></button>
+    <button type="button" class="icon" data-turn="right" title="右へ90°回転 (Y)">
+      <svg viewBox="0 0 24 24"><path class="area" d="M3.5 11H13v9.5H3.5z"/><path d="M7 6.5C14 2 19.5 7 19 15M22 12.5 19 16l-3.5-3.5"/></svg></button>
+    <button type="button" class="icon" data-turn="flip_x" title="左右反転">
+      <svg viewBox="0 0 24 24"><path d="M12 3v18" stroke-dasharray="2.5 2.5"/><path d="M9 6v12H2.5z"/><path class="area" d="M15 6v12h6.5z"/></svg></button>
+    <button type="button" class="icon" data-turn="flip_y" title="上下反転">
+      <svg viewBox="0 0 24 24"><path d="M3 12h18" stroke-dasharray="2.5 2.5"/><path d="M6 9h12V2.5z"/><path class="area" d="M6 15h12v6.5z"/></svg></button>
+  </span>
+  <span class="sep"></span>
+  <span role="group" aria-label="重なり順">
+    <button type="button" class="icon" data-order="front" title="最前面へ">
+      <svg viewBox="0 0 24 24"><path d="M9 4H3.5v11H8M20.5 13v7H12"/><path class="area" d="M8 8h10v9H8z"/></svg></button>
+    <button type="button" class="icon" data-order="back" title="最背面へ">
+      <svg viewBox="0 0 24 24"><path class="area" d="M3.5 4h11v4H8v7H3.5z"/><path d="M8 8h12.5v12H8z"/></svg></button>
+  </span>
+  <button type="button" id="align" title="選んだ図形をそろえる、等間隔に並べる">整列</button>
+</div>
+
+<nav class="tools" role="toolbar" aria-label="ツール" aria-orientation="vertical">
+  <div role="group" aria-label="作図">
+    <button type="button" data-tool="select" title="選択 (V)">
+      <svg viewBox="0 0 24 24"><path d="M6 3.5v15l4-4 2.6 6 2.4-1-2.6-6H18z"/></svg>選択</button>
+    <button type="button" data-tool="line" title="直線 (L)">
+      <svg viewBox="0 0 24 24"><path d="M4 20 20 4"/></svg>直線</button>
+    <button type="button" data-tool="rect" title="矩形 (R)">
+      <svg viewBox="0 0 24 24"><path d="M3.5 6h17v12h-17z"/></svg>矩形</button>
+    <button type="button" data-tool="circle" title="円 (C)">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/></svg>円</button>
+    <button type="button" data-tool="arc" title="円弧 (A)">
+      <svg viewBox="0 0 24 24"><path d="M4 18A11 11 0 0 1 20 10"/></svg>円弧</button>
+    <button type="button" id="shapes" title="図形の一覧: 矢印、折れ線、基本図形、吹き出しなど (G)">
+      <svg viewBox="0 0 24 24"><path d="M3 11 7.5 3.5 12 11z"/><circle cx="17" cy="7" r="4"/><path d="M4 14.5h7.5v6H4zM17 13.5l1.200 2.600 2.800.3-2.100 1.900.6 2.800-2.5-1.400-2.5 1.400.6-2.800-2.100-1.900 2.800-.3z"/></svg>図形</button>
+  </div>
+  <div role="group" aria-label="線の編集">
+    <button type="button" data-tool="trim" title="トリム: 交点までの部分を消す (T)">
+      <svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h9"/><path d="M15 12h7" stroke-dasharray="2 2.5"/></svg>トリム</button>
+    <button type="button" data-tool="extend" title="延長: 次の線まで延ばす (E)">
+      <svg viewBox="0 0 24 24"><path d="M21 3v18M3 12h6M14.5 8.5 18 12l-3.5 3.5"/><path d="M10 12h8" stroke-dasharray="2 2"/></svg>延長</button>
+    <button type="button" data-tool="corner" title="角結合: 2本の線を角でつなぐ (J)">
+      <svg viewBox="0 0 24 24"><path d="M5 3v9M12 19h9"/><path d="M5 13v6h6" stroke-dasharray="2 2"/></svg>角結合</button>
+    <button type="button" id="split" title="選んだ図形を、互いの交点で分割 (Ctrl+B)">
+      <svg viewBox="0 0 24 24"><path d="m4 4 5.5 5.5M14.5 14.5 20 20M20 4l-5.5 5.5M9.5 14.5 4 20"/></svg>分割</button>
+    <button type="button" id="join" title="選んだ線の端点をつなぐ (Ctrl+J)">
+      <svg viewBox="0 0 24 24"><path d="m3 19 7.4-9.4M13.6 9.6 21 19"/><circle cx="12" cy="7.5" r="2.6"/></svg>結合</button>
+    <button type="button" id="explode" title="選んだ図形を、穴や1本ずつの線に分ける">
+      <svg viewBox="0 0 24 24"><path d="M3 7v11h11M7 3.5h13.5V17" /><path d="M7 14 17 7" stroke-dasharray="2 2"/></svg>分解</button>
+  </div>
+  <div role="group" aria-label="加工">
+    <button type="button" data-tool="fillet" title="フィレット: 角を丸める (U)">
+      <svg viewBox="0 0 24 24"><path d="M4 21v-7A10 10 0 0 1 14 4h7"/><path d="M4 11V4h7" stroke-dasharray="2 2"/></svg>丸め</button>
+    <button type="button" data-tool="chamfer" title="面取り: 角を斜めに落とす (K)">
+      <svg viewBox="0 0 24 24"><path d="M4 21v-8l9-9h8"/><path d="M4 10V4h6" stroke-dasharray="2 2"/></svg>面取り</button>
+    <button type="button" data-tool="offset" title="オフセット: 平行にずらした図形を作る (O)">
+      <svg viewBox="0 0 24 24"><path d="M3.5 3.5h17v17h-17z"/><path d="M8 8h8v8H8z" stroke-dasharray="2 2"/></svg>ずらし</button>
+  </div>
+  <div role="group" aria-label="回路と説明">
+    <button type="button" data-tool="wire" title="配線: 端子や図形の辺を、縦横の線でつなぐ (N)">
+      <svg viewBox="0 0 24 24"><path d="M6 18h7V6h5"/><circle cx="4" cy="18" r="2"/><circle cx="20" cy="6" r="2"/></svg>配線</button>
+    <button type="button" id="symbols" title="電気回路の記号の一覧 (I)">
+      <svg viewBox="0 0 24 24"><path d="M1.500 12H6M18 12h4.500M6 8.500h12v7H6z"/></svg>記号</button>
+    <button type="button" data-tool="text" title="文字 (X)。図形の中に書くには、図形をダブルクリック">
+      <svg viewBox="0 0 24 24"><path d="M5 7V4.500h14V7M12 4.500v15M9 19.500h6"/></svg>文字</button>
+  </div>
+  <div role="group" aria-label="製図">
+    <button type="button" data-tool="dimension" title="寸法: 線や円、または2つの点を選んで付ける (D)">
+      <svg viewBox="0 0 24 24"><path d="M4 5v15M20 5v15M4 11h16M8 8.500 4 11l4 2.500M16 8.500l4 2.500-4 2.500"/></svg>寸法</button>
+    <button type="button" data-tool="center" title="中心線: 円、または向かい合う2本の線に付ける (M)">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.500"/><path d="M12 1.500v7M12 11v2M12 15.500v7M1.500 12h7M11 12h2M15.500 12h7"/></svg>中心線</button>
+    <button type="button" data-tool="hatch" title="ハッチング: 囲まれた範囲に斜線を入れる (H)">
+      <svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 12l8-8M4 20 20 4M12 20l8-8"/></svg>ハッチ</button>
+  </div>
+  <div role="group" aria-label="面の合成と塗り">
+    <button type="button" data-combine="union" title="和: 選んだ図形を1つにまとめる">
+      <svg viewBox="0 0 24 24"><path class="area" d="M3.5 3.5h12v5h5v12h-12v-5h-5z"/></svg>和</button>
+    <button type="button" data-combine="subtract" title="差: 塗って示した図形から、ほかの図形を引く">
+      <svg viewBox="0 0 24 24"><path class="area" d="M3.5 3.5h12v5h-7v7h-5z"/><path d="M15.5 8.5h5v12h-12v-5" stroke-dasharray="2 2"/></svg>差</button>
+    <button type="button" data-combine="intersect" title="積: すべての図形が重なる部分を残す">
+      <svg viewBox="0 0 24 24"><path d="M8.5 15.5h-5v-12h12v5M15.5 8.5h5v12h-12v-5" stroke-dasharray="2 2"/><path class="area" d="M8.5 8.5h7v7h-7z"/></svg>積</button>
+    <button type="button" data-combine="exclude" title="排他: 重なる部分を除いてまとめる">
+      <svg viewBox="0 0 24 24"><path class="area" fill-rule="evenodd" d="M3.5 3.5h12v5h5v12h-12v-5h-5zM8.5 8.5v7h7v-7z"/></svg>排他</button>
+    <button type="button" data-combine="fragment" title="切り出し: 重なりの境目で別々の図形に分ける">
+      <svg viewBox="0 0 24 24"><path class="area" d="M8.5 8.5h7v7h-7z"/><path d="M6.5 13.5h-4v-11h11v4M17.5 10.5h4v11h-11v-4"/></svg>切出し</button>
+    <button type="button" data-tool="paint" title="塗りつぶし: 囲まれた範囲をクリックして塗る (B)">
+      <svg viewBox="0 0 24 24"><path class="area" d="M4 12 11.5 4.5 19 12l-7.5 7.5z"/><path d="M8.5 2.5l3 3M4 12h15M21 15.5c1.3 1.9 1.3 3.5 0 3.5s-1.3-1.6 0-3.5z"/></svg>塗り</button>
+  </div>
+</nav>
+
+<main>
+  <canvas id="canvas" tabindex="0" aria-label="図面"></canvas>
+  <textarea id="writing" aria-label="文字の入力" wrap="off" maxlength="2000" spellcheck="false" hidden></textarea>
+  <div id="fields" role="group" aria-label="数値の入力" hidden></div>
+  <div id="toast" role="status"></div>
+</main>
+
+<footer class="status">
+  <span id="position"></span>
+  <span id="info"></span>
+  <span id="hint"></span>
+  <span id="zoom"></span>
+</footer>
+
+<dialog id="discard">
+  <form method="dialog">
+    <p>保存していない変更があります。破棄して続けますか？</p>
+    <div class="actions">
+      <button value="cancel" autofocus>キャンセル</button>
+      <button value="ok" class="danger">変更を破棄</button>
+    </div>
+  </form>
+</dialog>
+<div id="gallery" class="gallery" popover aria-label="図形の一覧"></div>
+<div id="symbol-gallery" class="gallery" popover aria-label="記号の一覧"></div>
+<div id="align-panel" popover aria-label="整列">
+  <button type="button" data-align="left"><svg viewBox="0 0 24 24"><path d="M3.500 3v18"/><path class="area" d="M6.500 5.500h13v4.500h-13zM6.500 14h8v4.500h-8z"/></svg>左をそろえる</button>
+  <button type="button" data-align="center"><svg viewBox="0 0 24 24"><path d="M12 3v18"/><path class="area" d="M5 5.500h14v4.500H5zM8 14h8v4.500H8z"/></svg>左右の中央</button>
+  <button type="button" data-align="right"><svg viewBox="0 0 24 24"><path d="M20.500 3v18"/><path class="area" d="M4.500 5.500h13v4.500h-13zM9.500 14h8v4.500h-8z"/></svg>右をそろえる</button>
+  <button type="button" data-align="top"><svg viewBox="0 0 24 24"><path d="M3 3.500h18"/><path class="area" d="M5.500 6.500h4.500v13H5.500zM14 6.500h4.500v8H14z"/></svg>上をそろえる</button>
+  <button type="button" data-align="middle"><svg viewBox="0 0 24 24"><path d="M3 12h18"/><path class="area" d="M5.500 5h4.500v14H5.500zM14 8h4.500v8H14z"/></svg>上下の中央</button>
+  <button type="button" data-align="bottom"><svg viewBox="0 0 24 24"><path d="M3 20.500h18"/><path class="area" d="M5.500 4.500h4.500v13H5.500zM14 9.500h4.500v8H14z"/></svg>下をそろえる</button>
+  <button type="button" data-distribute="x"><svg viewBox="0 0 24 24"><path d="M3.500 3v18M20.500 3v18"/><path class="area" d="M9.500 6h5v12h-5z"/></svg>横に等間隔</button>
+  <button type="button" data-distribute="y"><svg viewBox="0 0 24 24"><path d="M3 3.500h18M3 20.500h18"/><path class="area" d="M6 9.500h12v5H6z"/></svg>縦に等間隔</button>
+</div>
+<div id="palette" popover aria-label="色">
+  <button type="button" data-color="none">なし</button>
+  <div class="colors"></div>
+  <label>その他の色 <input type="color" id="custom-color"></label>
+</div>
+<div id="export-panel" popover aria-label="書き出し">
+  <button type="button" data-export="dxf"><b>DXF</b> ほかのCADで使う</button>
+  <button type="button" data-export="svg"><b>SVG</b> 文書や資料に貼る</button>
+  <button type="button" data-export="eps"><b>EPS</b> 論文や印刷物に使う</button>
+  <p>PowerPointやWordには、図形を選んで Ctrl+C でコピーして貼り付けます。</p>
+</div>
+<form id="sheet-panel" popover aria-label="用紙">
+  <label>用紙 <select name="size">
+    <option value="none">図枠なし</option>
+    <option value="A4">A4</option>
+    <option value="A3">A3</option>
+  </select></label>
+  <label>向き <select name="landscape">
+    <option value="true">横</option>
+    <option value="false">縦</option>
+  </select></label>
+  <label>尺度 <select name="scale"></select></label>
+  <button type="button" id="center-sheet">図形を中央にする</button>
+  <h2>表題欄</h2>
+  <label>図名 <input name="title" maxlength="100"></label>
+  <label>図番 <input name="number" maxlength="100"></label>
+  <label>材質 <input name="material" maxlength="100"></label>
+  <label>作成者 <input name="author" maxlength="100"></label>
+  <label>日付 <input name="date" maxlength="100"></label>
+</form>
+<input type="file" id="file" accept=".json,.dxf,application/json" hidden>
+<script src="app.js"></script>
+</body>
+</html>
