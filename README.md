@@ -7,6 +7,10 @@ Pure Python (standard library only), with a browser UI in Japanese.
 線のトリムや結合、図形の合成（和・差・積など）、寸法、直角に折れる配線に対応し、DXF・SVG・EPS に書き出せます。
 PowerPoint や Word には、コピーと貼り付けで図を渡せます（Windows だけ）。
 
+![電気回路図を描いた画面](docs/circuit.png)
+
+![機械図面を描いた画面](docs/mechanical.png)
+
 Python 3.13で動作を確認しています。追加のライブラリは要りません。
 
 ## 起動
