@@ -42,7 +42,7 @@ class ServerTest(unittest.TestCase):
         return state
 
     def test_static_files(self):
-        for path in ("/", "/app.js", "/style.css"):
+        for path in ("/", "/app.js", "/style.css", "/icon.svg"):
             self.assertEqual(self.request("GET", path)[0], 200)
         for path in ("/missing", "/../server.py", "/..%2fserver.py"):
             self.assertEqual(self.request("GET", path)[0], 404)

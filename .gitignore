@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 .ruff_cache/
 .venv/
+build/
+dist/
 
 # 開発者の手元だけの設定
 .claude/

@@ -11,9 +11,20 @@ PowerPoint や Word には、コピーと貼り付けで図を渡せます（Win
 
 ![機械図面を描いた画面](docs/mechanical.png)
 
-Python 3.13で動作を確認しています。追加のライブラリは要りません。
-
 ## 起動
+
+### Windows で、Python を入れずに使う
+
+1. [Releases](https://github.com/TakuyaNatsui/trimdraft/releases) から `trimdraft-(版)-windows-x64.zip` をダウンロードして、展開します。
+2. フォルダーの中の `trimdraft.exe` をダブルクリックすると、ブラウザに画面が開きます。
+3. 終了するには、図面を保存してから、一緒に開いた黒い画面を閉じます。
+
+EXE に電子署名を付けていないため、初めて起動するときに「Windows によって PC が保護されました」と出ることがあります。
+気になる場合は、次の方法で Python から起動してください。
+
+### Python で動かす
+
+Python 3.13で動作を確認しています。追加のライブラリは要りません。
 
 ```powershell
 python -m trimdraft
@@ -190,6 +201,18 @@ DXF の読み込み:
 python -m unittest
 ```
 
+## EXE の作り方
+
+Windows で [Nuitka](https://nuitka.net/) を入れてから実行します。`dist` に配布用の zip ができます。
+
+```powershell
+python -m pip install nuitka
+```
+
+```powershell
+python tools/build_exe.py
+```
+
 ## 構成
 
 - `trimdraft/geometry` 線分・円弧、交点、線の編集（edit.py）、面の合成（region.py）、加工（finish.py）、楕円や曲線（smooth.py）、配線の経路（route.py）、ハッチングの線（hatch.py）の計算
@@ -199,6 +222,7 @@ python -m unittest
 - `trimdraft/editor` 作図・選択・スナップなどの操作
 - `trimdraft/server.py` ローカルWebサーバー
 - `trimdraft/web` 画面（描画と入力のみ）
+- `tools/build_exe.py` Windows 用の EXE を作るスクリプト
 
 ## ライセンス
 
