@@ -7,31 +7,41 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
+from itertools import groupby
 from typing import Any, ClassVar
 
 from ..geometry import (
     TOL,
     Arc,
     BBox,
+    Bezier,
     Chain,
     Curve,
     Line,
     Motion,
     Point,
     Region,
+    Span,
+    arc_beziers,
     bbox_of,
+    beziers_through,
     contains,
     corners,
     dist,
     pieces,
+    segments_of,
     signed_area,
     smooth_through,
+    through_directions,
 )
 from .presets import PRESETS
 from .style import Style
 
 # 扱える座標・寸法の上限 [mm]
 LIMIT = 1e7
+
+# 向きの違いがこれ以下のつなぎ目は、曲線を編集するときに、なめらかなまま保つ [rad]
+ALIGNED = 1e-3
 
 
 class ShapeError(ValueError):
@@ -81,6 +91,15 @@ class Shape:
     def with_grip(self, index: int, p: Point) -> Shape:
         raise NotImplementedError
 
+    def with_grip_shifted(self, index: int, p: Point) -> Shape:
+        """Shiftを押しながらつまみを動かした図形。"""
+        return self.with_grip(index, p)
+
+    @property
+    def stems(self) -> tuple[tuple[Point, Point], ...]:
+        """曲線の点と、そのハンドルの先。"""
+        return ()
+
     def moved(self, dx: float, dy: float) -> Shape:
         raise NotImplementedError
 
@@ -117,7 +136,7 @@ class Shape:
         return piece
 
     def grip_kind(self, index: int) -> str:
-        """つまみの種類。size（変形）かadjust（形の調整）。"""
+        """つまみの種類。size（変形）、adjust（形の調整）、handle（曲線の向きとふくらみ）。"""
         return "size"
 
     @property
@@ -433,11 +452,23 @@ class ArcShape(Shape):
 
     @property
     def measures(self):
-        return ("半径", "mm", self.radius), ("中心角", "°", math.degrees(abs(self.sweep)))
+        ends = (math.degrees(math.remainder(a, math.tau)) for a in (self.angle, self.angle + self.sweep))
+        return (
+            ("半径", "mm", self.radius),
+            ("中心角", "°", math.degrees(abs(self.sweep))),
+            *((name, "°", v) for name, v in zip(("始点の角度", "終点の角度"), ends)),
+        )
 
     def with_measure(self, index, value):
-        """中心と、始点の向きは動かさない。"""
-        radius, turn = _replaced(self.measures, index, value)
+        """中心は動かさない。角度は、直した端だけを同じ円の上で動かす。"""
+        radius, turn, first, last = _replaced(self.measures, index, value)
+        if index > 1:
+            side = math.copysign(1.0, self.sweep)
+            turn = side * (last - first) % 360
+            if min(turn, 360 - turn) < 1e-9:
+                raise ShapeError("始点と終点の角度は、違う値にしてください")
+            angle = math.radians(first) if index == 2 else self.angle
+            return replace(self, angle=angle, sweep=side * math.radians(turn))
         return replace(self, radius=radius, sweep=math.copysign(math.radians(turn), self.sweep))
 
     def describe(self):
@@ -446,11 +477,11 @@ class ArcShape(Shape):
 
 @dataclass(frozen=True)
 class PathShape(Shape):
-    """線分と円弧を端点でつないだ図形。トリムや結合の結果を表す。"""
+    """線分、円弧、ベジエ曲線を端点でつないだ図形。トリムや結合の結果を表す。"""
 
     kind = "path"
 
-    segments: tuple[Curve, ...]
+    segments: tuple[Curve | Span, ...]
     is_closed: bool = False
 
     # 隣り合う線の端が、これ以上離れていたら壊れたデータとみなす [mm]
@@ -460,7 +491,10 @@ class PathShape(Shape):
         if not self.segments:
             raise ShapeError("線がありません")
         for c in self.segments:
-            values = (*c.p0, *c.p1) if isinstance(c, Line) else (*c.center, c.radius, c.angle)
+            if isinstance(c, Span):
+                values = (*(v for p in c.bezier.points for v in p), c.s0, c.s1)
+            else:
+                values = (*c.p0, *c.p1) if isinstance(c, Line) else (*c.center, c.radius, c.angle)
             if not all(-LIMIT <= v <= LIMIT for v in values):
                 raise ShapeError("座標または寸法が扱える範囲を超えています")
             if isinstance(c, Arc) and not (c.radius > 0 and abs(c.sweep) <= math.tau):
@@ -477,18 +511,38 @@ class PathShape(Shape):
     def closed(self) -> bool:
         return self.is_closed
 
-    @property
+    @cached_property
     def curves(self) -> tuple[Curve, ...]:
-        return self.segments
+        return tuple(x for c in self.segments for x in (c.curves if isinstance(c, Span) else (c,)))
+
+    @cached_property
+    def _has_spans(self) -> bool:
+        return any(isinstance(c, Span) for c in self.segments)
 
     @cached_property
     def _pieces(self) -> list[tuple[int, ...]]:
         """線の番号。多数の円弧で表した曲線は、1本の線としてまとめて扱う。"""
-        return pieces(self.chains[0])
+        if not self._has_spans:
+            return pieces(self.chains[0])
+        result: list[tuple[int, ...]] = []
+        for is_span, run in groupby(enumerate(self.segments), lambda item: isinstance(item[1], Span)):
+            indexes, curves = zip(*run)
+            groups = [(k,) for k in range(len(curves))] if is_span else pieces(Chain(curves))
+            result += [tuple(indexes[k] for k in group) for group in groups]
+        return result
 
     @cached_property
     def _vertices(self) -> tuple[Point, ...]:
-        return _vertices(self.chains[0], self._pieces)
+        if not self._has_spans:
+            return _vertices(self.chains[0], self._pieces)
+        starts = tuple(self.segments[piece[0]].p0 for piece in self._pieces)
+        return starts if self.is_closed else (*starts, self.segments[-1].p1)
+
+    @cached_property
+    def _handles(self) -> list[tuple[int, int, Point]]:
+        """曲線のハンドル。線の番号、始点側（0）か終点側（1）か、ハンドルの先。"""
+        spans = [(i, c.cubic) for i, c in enumerate(self.segments) if isinstance(c, Span)]
+        return [(i, end, p) for i, b in spans for end in (0, 1) if (p := b.handle(end))]
 
     @cached_property
     def _arcs(self) -> list[int]:
@@ -501,17 +555,27 @@ class PathShape(Shape):
 
     @property
     def grips(self):
-        """頂点に続けて、円弧のふくらみを変える中央の点。"""
-        return *self._vertices, *(self.segments[i].point(0.5) for i in self._arcs)
+        """頂点に続けて、円弧のふくらみを変える中央の点と、曲線のハンドル。"""
+        middles = (self.segments[i].point(0.5) for i in self._arcs)
+        return *self._vertices, *middles, *(p for _, _, p in self._handles)
+
+    def grip_kind(self, index):
+        return "handle" if index >= len(self._vertices) + len(self._arcs) else "size"
+
+    @cached_property
+    def stems(self):
+        return tuple((self.segments[i].p1 if end else self.segments[i].p0, p) for i, end, p in self._handles)
 
     def with_grip(self, index, p):
         curves = list(self.segments)
         n = len(self._vertices)
+        if self.grip_kind(index) == "handle":
+            return self._with_handle(index - n - len(self._arcs), p, False)
         if index >= n:
             k = self._arcs[index - n]
             curves[k] = _bend(curves[k].p0, curves[k].p1, p)
-            return replace(self, segments=tuple(curves))
-        if self.is_closed and len(self._pieces) == 1:  # 角が1つだけの曲線
+            return self._aligned(curves)
+        if self.is_closed and len(self._pieces) == 1 and not self._has_spans:  # 角が1つだけの曲線
             (x, y) = self._vertices[0]
             return self.moved(p[0] - x, p[1] - y)
 
@@ -525,6 +589,72 @@ class PathShape(Shape):
             reshape(self._pieces[index], p, None)
         if index > 0 or self.is_closed:
             reshape(self._pieces[index - 1], None, p)
+        return self._aligned(curves)
+
+    def with_grip_shifted(self, index, p):
+        """ハンドルは、なめらかなつなぎ目なら角に、角ならなめらかにする。点からは、ハンドルを引き出す。"""
+        n = len(self._vertices)
+        if self.grip_kind(index) == "handle":
+            return self._with_handle(index - n - len(self._arcs), p, True)
+        if index >= n or not self._has_spans:
+            return self.with_grip(index, p)
+        x, y = self._vertices[index]
+        curves = list(self.segments)
+        after = self._pieces[index][0] if index < len(self._pieces) else None
+        before = self._pieces[index - 1][-1] if index > 0 or self.is_closed else None
+        for k, end in ((after, 0), (before, 1)):
+            if k is None or isinstance(curves[k], Arc):
+                continue
+            tip = p if end == 0 or after is None else (2 * x - p[0], 2 * y - p[1])
+            c = curves[k]
+            b = c.cubic if isinstance(c, Span) else Bezier(c.p0, c.p0, c.p1, c.p1)
+            curves[k] = Span.whole(b.with_handle(end, tip))
+        return replace(self, segments=tuple(curves))
+
+    def _next_to(self, i: int, end: int) -> int | None:
+        """i番目の線の始点側（0）または終点側（1）につながる線の番号。"""
+        j, n = i + (1 if end else -1), len(self.segments)
+        return j % n if self.is_closed or 0 <= j < n else None
+
+    def _with_handle(self, k: int, p: Point, toggle: bool) -> PathShape:
+        """ハンドルを動かした図形。なめらかなつなぎ目は、反対側も合わせて、なめらかなまま保つ。
+
+        toggleなら、なめらかなつなぎ目は角にし、角はなめらかにする。
+        """
+        i, end, _ = self._handles[k]
+        curves = list(self.segments)
+        (x, y), j = curves[i].cubic.points[3 * end], self._next_to(i, end)
+        reach = dist((x, y), p)
+        if j is not None and reach > TOL:
+            before, after = (curves[i], curves[j]) if end else (curves[j], curves[i])
+            if _smooth(before, after) != toggle:
+                other = curves[j]
+                if not isinstance(other, Span):  # 線分や円弧の向きは変えず、ハンドルをそれに合わせる
+                    ux, uy = _heading(other, 1 - end)
+                    along = (p[0] - x) * ux + (p[1] - y) * uy
+                    if along * (-1 if end else 1) <= TOL:
+                        raise ShapeError("ハンドルを、つながる線の側へは向けられません")
+                    p = x + ux * along, y + uy * along
+                elif tip := other.cubic.handle(1 - end):
+                    k2 = dist((x, y), tip) / reach
+                    tip = x - (p[0] - x) * k2, y - (p[1] - y) * k2
+                    curves[j] = Span.whole(other.cubic.with_handle(1 - end, tip))
+        curves[i] = Span.whole(curves[i].cubic.with_handle(end, p))
+        return replace(self, segments=tuple(curves))
+
+    def _aligned(self, curves: list[Curve | Span]) -> PathShape:
+        """頂点を動かした後も、曲線と線分や円弧とのなめらかなつなぎ目を、なめらかなまま保つ。"""
+        for i in range(len(curves)):
+            j = self._next_to(i, 1)
+            if j is None or isinstance(curves[i], Span) == isinstance(curves[j], Span):
+                continue
+            if _smooth(self.segments[i], self.segments[j]):
+                k, end, other = (i, 1, curves[j]) if isinstance(curves[i], Span) else (j, 0, curves[i])
+                ux, uy = _heading(other, 1 - end)
+                b = curves[k].cubic
+                (x, y), tip = b.points[3 * end], b.handle(end)
+                reach = dist((x, y), tip) * (-1 if end else 1)
+                curves[k] = Span.whole(b.with_handle(end, (x + ux * reach, y + uy * reach)))
         return replace(self, segments=tuple(curves))
 
     def moved(self, dx, dy):
@@ -534,16 +664,14 @@ class PathShape(Shape):
         return replace(self, segments=tuple(c.transformed(m) for c in self.segments))
 
     def describe(self):
+        if all(isinstance(c, Span) for c in self.segments):
+            name = "閉じた曲線" if self.is_closed else "曲線"
+            return f"{name} {len(self._vertices)}点  長さ {self.chains[0].length:.2f}"
         name = "閉じた輪郭" if self.is_closed else "連続線"
         return f"{name} {len(self._pieces)}本  長さ {self.chains[0].length:.2f}"
 
     def to_dict(self):
-        segments = [
-            ["L", *c.p0, *c.p1]
-            if isinstance(c, Line)
-            else ["A", *c.center, c.radius, c.angle, c.sweep]
-            for c in self.segments
-        ]
+        segments = [_segment_to_list(c) for c in self.segments]
         return {"id": self.id, "type": self.kind, "closed": self.is_closed, "segments": segments}
 
     @classmethod
@@ -551,17 +679,7 @@ class PathShape(Shape):
         raw, closed = data.get("segments"), data.get("closed")
         if not isinstance(raw, list) or not isinstance(closed, bool):
             raise ShapeError("pathのsegmentsまたはclosedが正しくありません")
-        curves: list[Curve] = []
-        for item in raw:
-            if not isinstance(item, list) or (item[:1], len(item)) not in ((["L"], 5), (["A"], 6)):
-                raise ShapeError("pathの線の形式が正しくありません")
-            v = [_number(x, "pathの線") for x in item[1:]]
-            curves.append(
-                Line((v[0], v[1]), (v[2], v[3]))
-                if item[0] == "L"
-                else Arc((v[0], v[1]), v[2], v[3], v[4])
-            )
-        return cls(tuple(curves), closed, id=id)
+        return cls(tuple(_segment_from_list(item) for item in raw), closed, id=id)
 
 
 @dataclass(frozen=True)
@@ -614,8 +732,18 @@ class RegionShape(Shape):
 
     def with_grip(self, index, p):
         k, i = self._locate_grip(index)
-        new = self.loops[k].with_grip(i, p)
+        return self._with_loop(k, self.loops[k].with_grip(i, p))
+
+    def with_grip_shifted(self, index, p):
+        k, i = self._locate_grip(index)
+        return self._with_loop(k, self.loops[k].with_grip_shifted(i, p))
+
+    def _with_loop(self, k: int, new: Shape) -> RegionShape:
         return replace(self, loops=(*self.loops[:k], new, *self.loops[k + 1 :]))
+
+    @property
+    def stems(self):
+        return tuple(stem for s in self.loops for stem in s.stems)
 
     def moved(self, dx, dy):
         return replace(self, loops=tuple(s.moved(dx, dy) for s in self.loops))
@@ -652,6 +780,8 @@ class CurveShape(Shape):
 
     points: tuple[Point, ...]
     is_closed: bool = False
+    # 点の間を1本ずつのベジエ曲線で結ぶか。Falseは以前の図面の曲線で、2本ずつの円弧で結ぶ
+    cubic: bool = True
 
     def __post_init__(self) -> None:
         if len(self.points) < 3:
@@ -668,7 +798,12 @@ class CurveShape(Shape):
 
     @cached_property
     def curves(self) -> tuple[Curve, ...]:
-        return tuple(smooth_through(self.points, self.is_closed))
+        if self.cubic:
+            directions = through_directions(self.points, self.is_closed)
+            beziers = beziers_through(self.points, directions, self.is_closed)
+        else:
+            beziers = arc_beziers(smooth_through(self.points, self.is_closed))
+        return tuple(c for b in beziers for c in b.chain.curves)
 
     @cached_property
     def snap_points(self):
@@ -693,14 +828,15 @@ class CurveShape(Shape):
 
     def to_dict(self):
         points = [list(p) for p in self.points]
-        return {"id": self.id, "type": self.kind, "closed": self.is_closed, "points": points}
+        result = {"id": self.id, "type": self.kind, "closed": self.is_closed, "points": points}
+        return result | {"cubic": True} if self.cubic else result
 
     @classmethod
     def from_dict(cls, data, id):
-        raw, closed = data.get("points"), data.get("closed")
-        if not isinstance(raw, list) or not isinstance(closed, bool):
-            raise ShapeError("curveのpointsまたはclosedが正しくありません")
-        return cls(tuple(_point(p, "curveの点") for p in raw), closed, id=id)
+        raw, closed, cubic = data.get("points"), data.get("closed"), data.get("cubic", False)
+        if not isinstance(raw, list) or not isinstance(closed, bool) or not isinstance(cubic, bool):
+            raise ShapeError("curveのpoints、closed、cubicのどれかが正しくありません")
+        return cls(tuple(_point(p, "curveの点") for p in raw), closed, cubic, id=id)
 
 
 @dataclass(frozen=True)
@@ -894,7 +1030,7 @@ def polar(origin: Point, length: float, degrees: float) -> Point:
 
 def _replaced(measures: Sequence[tuple[str, str, float]], index: int, value: float) -> list[float]:
     name = measures[index][0]
-    if name != "角度" and not value > 0:
+    if not name.endswith("角度") and not value > 0:
         raise ShapeError(f"{name}は0より大きい値にしてください")
     return [value if i == index else old for i, (_, _, old) in enumerate(measures)]
 
@@ -925,14 +1061,14 @@ def _vertices(chain: Chain, parts: Sequence[tuple[int, ...]]) -> tuple[Point, ..
     starts = tuple(chain.curves[piece[0]].p0 for piece in parts)
     if not chain.closed:
         return *starts, chain.p1
-    if len(parts) == 1 and not corners(chain):  # 楕円のように角のない曲線
+    if len(parts) == 1 and not chain.curves[0].origin and not corners(chain):  # 楕円のように角のない曲線
         return ()
     return starts
 
 
 def _snap_points(chain: Chain) -> tuple[tuple[Point, str], ...]:
     parts = pieces(chain)
-    singles = [chain.curves[piece[0]] for piece in parts if len(piece) == 1]
+    singles = [c for piece in parts if len(piece) == 1 and not (c := chain.curves[piece[0]]).origin]
     return (
         *((p, "end") for p in _vertices(chain, parts)),
         *((c.point(0.5), "mid") for c in singles),
@@ -960,13 +1096,68 @@ def _bend(p0: Point, p1: Point, via: Point) -> Arc:
     return arc
 
 
-def _with_ends(c: Curve, p0: Point, p1: Point) -> Curve:
+def _heading(c: Curve | Span, end: int) -> Point | None:
+    """線の始点（0）または終点（1）での、進む向き。ハンドルのない曲線の端ではNone。"""
+    if not isinstance(c, Span):
+        return c.direction(end)
+    b = c.cubic
+    tip = b.handle(end)
+    if tip is None:
+        return None
+    a, z = (tip, b.p1) if end else (b.p0, tip)
+    reach = dist(a, z)
+    return (z[0] - a[0]) / reach, (z[1] - a[1]) / reach
+
+
+def _smooth(a: Curve | Span, b: Curve | Span) -> bool:
+    """aからbへ、向きを変えずに続くか。"""
+    u, v = _heading(a, 1), _heading(b, 0)
+    if u is None or v is None:
+        return False
+    return u[0] * v[0] + u[1] * v[1] > 0 and abs(u[0] * v[1] - u[1] * v[0]) <= ALIGNED
+
+
+def _segment_to_list(c: Curve | Span) -> list[Any]:
+    if isinstance(c, Line):
+        return ["L", *c.p0, *c.p1]
+    if isinstance(c, Arc):
+        return ["A", *c.center, c.radius, c.angle, c.sweep]
+    points = [v for p in c.bezier.points for v in p]
+    whole = c == Span.whole(c.bezier)
+    return ["B", *points] if whole else ["B", *points, c.s0, c.s1]
+
+
+def _segment_from_list(item: Any) -> Curve | Span:
+    sizes = {"L": (5,), "A": (6,), "B": (9, 11)}
+    kind = item[0] if isinstance(item, list) and item else None
+    if not isinstance(kind, str) or len(item) not in sizes.get(kind, ()):
+        raise ShapeError("pathの線の形式が正しくありません")
+    v = [_number(x, "pathの線") for x in item[1:]]
+    if kind == "L":
+        return Line((v[0], v[1]), (v[2], v[3]))
+    if kind == "A":
+        return Arc((v[0], v[1]), v[2], v[3], v[4])
+    if not all(-LIMIT <= x <= LIMIT for x in v):
+        raise ShapeError("座標または寸法が扱える範囲を超えています")
+    b = Bezier(*zip(v[:8:2], v[1:8:2]))
+    length = b.chain.length
+    span = Span(b, *v[8:]) if len(v) > 8 else Span(b, 0.0, length)
+    if not (min(span.s0, span.s1) >= 0 and max(span.s0, span.s1) <= length + 1e-3 and span.curves):
+        raise ShapeError("pathの曲線の範囲が正しくありません")
+    return span
+
+
+def _with_ends(c: Curve | Span, p0: Point, p1: Point) -> Curve | Span:
     """両端を動かした線。円弧は、元の中央の点を通るように作り直す。"""
+    if isinstance(c, Span):
+        return Span.whole(c.cubic.with_ends(p0, p1))
     return Line(p0, p1) if isinstance(c, Line) else _bend(p0, p1, c.point(0.5))
 
 
 def shape_from_chain(chain: Chain) -> Shape:
     """線の並びを、表せる中で最も単純な図形にする。"""
+    if any(c.origin for c in chain.curves):
+        return PathShape(segments_of(chain), chain.closed)
     if len(chain.curves) == 1:
         c = chain.curves[0]
         if isinstance(c, Line):

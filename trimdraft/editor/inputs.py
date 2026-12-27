@@ -45,6 +45,48 @@ class PolarInputs(Inputs):
         return polar(points[-1], length, angle)
 
 
+class RadialInputs(PolarInputs):
+    names = ("半径", "mm"), ("角度", "°")
+
+
+def arc_turn(center: Point, start: Point, end: Point, side: float) -> float:
+    """中心から見て、始点から終点まで回る角度 [°]。sideが負なら右回りで、それ以外は左回り。"""
+    if dist(center, end) <= TOL:
+        raise ShapeError("終点は、中心から離してください")
+    a, b = (math.atan2(p[1] - center[1], p[0] - center[0]) for p in (start, end))
+    turn = math.degrees(b - a) % 360
+    if min(turn, 360 - turn) < 1e-9:
+        return 0.0
+    return turn - 360 if side < 0 else turn
+
+
+class ArcEndInputs(Inputs):
+    """中心と始点が決まった円弧の終点。2つの値は、どちらか片方だけを入力する。"""
+
+    names = ("終点の角度", "°"), ("中心角", "°")
+
+    def __init__(self, side: float) -> None:
+        self.side = side
+
+    def read(self, points, p):
+        center, start = points
+        try:
+            turn = abs(arc_turn(center, start, p, self.side))
+        except ShapeError:
+            return None, None
+        return math.degrees(math.atan2(p[1] - center[1], p[0] - center[0])), turn
+
+    def placed(self, points: Sequence[Point], index: int, value: float) -> Point:
+        """index番目の値を満たす終点。"""
+        center, start = points
+        if index == 1:
+            if not 0 < value < 360:
+                raise ShapeError("中心角は、0°より大きく360°より小さい値にしてください")
+            first = math.degrees(math.atan2(start[1] - center[1], start[0] - center[0]))
+            value = first + math.copysign(value, self.side)
+        return polar(center, dist(center, start), value)
+
+
 class BoxInputs(Inputs):
     names = ("幅", "mm"), ("高さ", "mm")
 
@@ -96,6 +138,7 @@ class RadiusInputs(Inputs):
 
 
 POLAR = PolarInputs()
+RADIAL = RadialInputs()
 BOX = BoxInputs()
 DIAMETER = DiameterInputs()
 RADIUS = RadiusInputs()

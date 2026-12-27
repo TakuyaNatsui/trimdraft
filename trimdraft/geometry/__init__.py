@@ -6,7 +6,18 @@ from .hatch import hatch_lines
 from .intersect import intersections
 from .region import OPERATIONS, Region, combine, contains, faces, signed_area
 from .route import ANY, Port, heading, opposite, route, tidy, with_end, with_start
-from .smooth import bezier, ellipse_arc, follow, nurbs, smooth_through, tangent_arc, tolerance
+from .smooth import (
+    bezier,
+    ellipse_arc,
+    follow,
+    nurbs,
+    sine_wave,
+    smooth_through,
+    tangent_arc,
+    through_directions,
+    tolerance,
+)
+from .spans import Bezier, Span, arc_beziers, beziers_through, segments_of
 
 __all__ = [
     "ANY",
@@ -15,6 +26,7 @@ __all__ = [
     "TOL",
     "Arc",
     "BBox",
+    "Bezier",
     "Chain",
     "Curve",
     "EditError",
@@ -23,8 +35,11 @@ __all__ = [
     "Point",
     "Port",
     "Region",
+    "Span",
+    "arc_beziers",
     "bbox_of",
     "bezier",
+    "beziers_through",
     "chamfer",
     "combine",
     "contains",
@@ -47,11 +62,14 @@ __all__ = [
     "overlaps",
     "pieces",
     "route",
+    "segments_of",
     "side_of",
     "signed_area",
+    "sine_wave",
     "smooth_through",
     "split",
     "tangent_arc",
+    "through_directions",
     "tidy",
     "tolerance",
     "trim",

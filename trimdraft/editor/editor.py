@@ -42,7 +42,7 @@ from ..model import (
     shapes_from_regions,
     sheet_pictures,
 )
-from .arrange import ALIGNMENTS, aligned, copied, distributed, movable, pasted
+from .arrange import ALIGNMENTS, Unit, aligned, copied, distributed, movable, pasted
 from .circuit_tools import SymbolTool, WireTool
 from .edit_tools import CornerTool, ExtendTool, TrimTool
 from .finish_tools import ChamferTool, FilletTool, OffsetTool
@@ -50,6 +50,7 @@ from .gallery import ITEMS
 from .note_tools import CenterTool, DimensionTool
 from .shape_tools import (
     ArrowTool,
+    BezierTool,
     CurveTool,
     DoubleArrowTool,
     HatchTool,
@@ -62,6 +63,7 @@ from .text_tool import TextTool
 from .tools import (
     SNAP_PX,
     ArcTool,
+    CenterArcTool,
     CircleTool,
     LineTool,
     Pointer,
@@ -74,8 +76,9 @@ from .tools import (
 TOOLS: dict[str, type[Tool]] = {
     cls.name: cls
     for cls in (
-        SelectTool, LineTool, RectTool, CircleTool, ArcTool,
-        ArrowTool, DoubleArrowTool, PolylineTool, CurveTool, PaintTool, HatchTool,
+        SelectTool, LineTool, RectTool, CircleTool, ArcTool, CenterArcTool,
+        ArrowTool, DoubleArrowTool, PolylineTool, CurveTool, BezierTool,
+        PaintTool, HatchTool,
         TrimTool, ExtendTool, CornerTool, FilletTool, ChamferTool, OffsetTool,
         DimensionTool, CenterTool, WireTool, TextTool,
     )
@@ -110,7 +113,7 @@ class Editor:
         self.style = Style()  # これから描く図形の書式
         self.paint = Style(fill="#b5cff1", hatch="right")  # 塗りとハッチングのツールで使う
         self.text_height = 3.5  # これから書く文字の高さ。用紙の上のmm
-        self._clipboard: tuple[Shape, ...] = ()
+        self._clipboard = Document()
         self._pastes = 0  # 同じものを貼り付けた回数。重ならないように、少しずつずらす
         self.px = 0.2  # 画面の1pxに相当する長さ。マウスの操作が届くたびに更新する
         self.message = ""
@@ -461,41 +464,40 @@ class Editor:
         to = event.get("to")
         if not isinstance(to, str) or to not in ALIGNMENTS:
             raise EventError("不明な整列です")
-        self._arrange(2, lambda shapes: aligned(self.doc, shapes, to, self.grid))
+        self._arrange(2, lambda units: aligned(self.doc, units, to, self.grid))
 
     def _on_distribute(self, event) -> None:
         """選んだ図形を、横か縦に等間隔に並べる。"""
         axis = event.get("axis")
         if axis not in ("x", "y"):
             raise EventError("不明な並べ方です")
-        self._arrange(3, lambda shapes: distributed(self.doc, shapes, "xy".index(axis), self.grid))
+        self._arrange(3, lambda units: distributed(self.doc, units, "xy".index(axis), self.grid))
 
-    def _arrange(self, least: int, arrange: Callable[[list[Shape]], Document]) -> None:
+    def _arrange(self, least: int, arrange: Callable[[list[Unit]], Document]) -> None:
         if not self._selected_shapes():
             return
-        shapes = movable(self.doc, self.selection)
-        if len(shapes) < least:
+        units = movable(self.doc, self.selection)
+        if len(units) < least:
             self.message = f"並べる図形を{least}つ以上選んでください（配線と寸法は、付いて動きます）"
             return
-        doc = arrange(shapes)
+        doc = arrange(units)
         if doc.shapes != self.doc.shapes:
             self.commit(doc)
 
     def _on_copy(self, event) -> None:
         if self._selected_shapes():
             self._clipboard, self._pastes = copied(self.doc, self.selection), 0
-            sheet = replace(self.doc.sheet, size="none")
-            self.handed = Document(self._clipboard, self.doc.next_id, sheet)
+            self.handed = self._clipboard
 
     def _on_cut(self, event) -> None:
         self._on_copy(event)
         if self.selection:
             self._pastes = -1  # 切り取った位置に貼り付ける
-            self.commit(self.doc.remove(s.id for s in self._clipboard))
+            self.commit(self.doc.remove(self._clipboard.ids))
 
     def _on_paste(self, event) -> None:
         self.tool.cancel()
-        if not self._clipboard:
+        if not self._clipboard.shapes:
             self.message = "先に、図形をコピーしてください (Ctrl+C)"
             return
         self._pastes += 1
@@ -505,15 +507,43 @@ class Editor:
         if self._selected_shapes():
             self._paste(copied(self.doc, self.selection), 1)
 
-    def _paste(self, shapes: Sequence[Shape], count: int) -> None:
+    def _paste(self, source: Document, count: int) -> None:
         """countに応じて右下にずらして加え、選んだ状態にする。"""
         # 用紙の上で5mm以上になる、グリッド間隔の倍数だけずらす
         shift = math.ceil(5 * self.doc.sheet.unit / self.grid_size - 1e-9) * self.grid_size
         old = self.doc
-        self.commit(pasted(old, shapes, round(shift * count, 9)))
+        self.commit(pasted(old, source, round(shift * count, 9)))
         self.tool = SelectTool(self)
         self.selection = self.doc.ids - old.ids
         self.first_pick = None
+
+    # --- グループ ---
+
+    def _on_group(self, event) -> None:
+        """選んだ図形を、まとめて選べて一緒に動く1つのグループにする。"""
+        if not self._selected_shapes():
+            return
+        ids = self.selection | self.doc.texts_in(self.selection)
+        if len(ids) < 2:
+            self.message = "グループにする図形を2つ以上選んでください"
+        elif len(self.doc.families(ids)) == 1:
+            self.message = "すでに1つのグループです"
+        else:
+            self.commit(self.doc.grouped(ids))
+            self.selection = self.doc.family(min(ids))
+            self.message = f"{len(self.selection)}個の図形をグループにしました"
+
+    def _on_ungroup(self, event) -> None:
+        """選んだグループを解除する。入れ子のグループは、中のグループを残す。"""
+        if not self._selected_shapes():
+            return
+        groups = [family for family in self.doc.families(self.selection) if len(family) > 1]
+        if groups:
+            self.commit(self.doc.ungrouped(self.selection))
+            self.selection = self.selection.union(*groups)
+            self.message = f"{len(groups)}個のグループを解除しました"
+        else:
+            self.message = "選んだ図形は、グループになっていません"
 
     # --- 文字 ---
 
@@ -656,8 +686,11 @@ class Editor:
         overlay = self.tool.overlay()
         snap, marquee, unit = overlay.snap, overlay.marquee, self.doc.sheet.unit
         selected = [self.doc.get(i) for i in self.selection]
+        families = self.doc.families(self.selection)
         if len(selected) == 1:
             info = selected[0].describe()
+        elif self.selection in families:
+            info = f"グループ（{len(selected)}個）を選択"
         else:
             info = f"{len(selected)}個を選択" if selected else ""
         result: dict[str, Any] = {
@@ -673,6 +706,9 @@ class Editor:
             "canTurn": isinstance(self.tool, SymbolTool) or any(s.turnable for s in selected),
             "editing": self.tool.editing if isinstance(self.tool, TextTool) else None,
             "hover": self.tool.hover,
+            "hovers": sorted(self.tool.hovers),
+            "canGroup": len(families) > 1,
+            "canUngroup": any(len(family) > 1 for family in families),
             "overlay": {
                 "preview": [_drawing(s, unit) for s in overlay.preview],
                 "erase": [_drawing(s, unit) for s in overlay.erase],
@@ -680,6 +716,7 @@ class Editor:
                 "snap": [*snap.point, snap.kind] if snap else None,
                 "marquee": [*marquee[0], *marquee[1]] if marquee else None,
                 "grips": [[*p, kind] for p, kind in overlay.grips],
+                "stems": [[*p, *q] for p, q in overlay.stems],
                 "label": overlay.label,
                 "dots": None if overlay.dots is None else _dots(overlay.dots, unit),
             },

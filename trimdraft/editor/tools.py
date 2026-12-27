@@ -24,10 +24,11 @@ from ..model import (
     TextShape,
     WireShape,
     moved,
+    polar,
     reconnected,
     reshaped,
 )
-from .inputs import BOX, DIAMETER, POLAR, RADIUS, Field, Inputs
+from .inputs import BOX, DIAMETER, POLAR, RADIAL, RADIUS, ArcEndInputs, Field, Inputs, arc_turn
 from .snap import Snap, find_snap
 
 if TYPE_CHECKING:
@@ -57,7 +58,8 @@ class Overlay:
     dimmed: frozenset[int] = frozenset()  # 薄く表示する移動・変形元の図形
     snap: Snap | None = None
     marquee: tuple[Point, Point] | None = None
-    grips: Sequence[tuple[Point, str]] = ()  # 種類は size / adjust / rotate
+    grips: Sequence[tuple[Point, str]] = ()  # 種類は size / adjust / handle / rotate
+    stems: Sequence[tuple[Point, Point]] = ()  # 曲線の点と、そのハンドルの先
     label: str = ""
     dots: Sequence[tuple[Point, str]] | None = None  # 接続点が変わるときの、変わった後の点
 
@@ -74,6 +76,11 @@ class Tool:
     def down(self, ev: Pointer) -> None: ...
     def move(self, ev: Pointer) -> None: ...
     def up(self, ev: Pointer) -> None: ...
+
+    @property
+    def hovers(self) -> frozenset[int]:
+        """カーソルの下にある、一緒に選ばれる図形。"""
+        return frozenset({self.hover} if self.hover else ())
 
     def cancel(self) -> bool:
         """操作途中なら取り消してTrueを返す。"""
@@ -183,7 +190,7 @@ class DrawTool(Tool):
     def _fixed(self, p: Point) -> Point:
         names, values = self.inputs.names, list(self.inputs.read(self.points, p))
         for i, value in self.locked.items():
-            if names[i][0] != "角度" and not value > 0:
+            if names[i][1] != "°" and not value > 0:
                 raise ShapeError(f"{names[i][0]}は0より大きい値にしてください")
             values[i] = value
         return self.inputs.place(self.points, p, *values)
@@ -373,6 +380,87 @@ class ArcTool(DrawTool):
         return _align_45(self.points[0], p) if len(self.points) == 1 else p
 
 
+class CenterArcTool(DrawTool):
+    """中心、始点、終点の順に指定する円弧。終点は向きだけを使い、カーソルを回した側へ描く。"""
+
+    name = "center_arc"
+    count = 3
+    hints = (
+        "円弧の中心をクリック",
+        "円弧の始点をクリック、または数字キーで半径と角度を入力（Shiftで45°刻み、Escで取り消し）",
+        "描きたい側へ回して終点をクリック、または数字キーで角度を入力（Shiftで15°刻み、Escで取り消し）",
+    )
+    TURN_STEP: ClassVar[float] = 1.0  # グリッドに合わせるときの、終点の角度の刻み [°]
+    TURN_STEP_SHIFT: ClassVar[float] = 15.0
+
+    def __init__(self, editor: Editor) -> None:
+        super().__init__(editor)
+        self.turned = 0.0  # カーソルが始点から回った角度 [°]。左回りが正
+
+    @property
+    def inputs(self):
+        return ArcEndInputs(self.turned) if len(self.points) == 2 else RADIAL
+
+    def build(self, points):
+        center, start, end = points
+        turn = arc_turn(center, start, end, self.turned)
+        angle = math.atan2(start[1] - center[1], start[0] - center[0])
+        return ArcShape(center, dist(center, start), angle, math.radians(turn))
+
+    def preview(self, points):
+        return LineShape(*points) if len(points) == 2 else self.build(points)
+
+    def constrain(self, p):
+        if len(self.points) == 1:
+            return _align_45(self.points[0], p)
+        return self._at_step(p, self.TURN_STEP_SHIFT)
+
+    def _at_step(self, p: Point, step: float) -> Point:
+        """始点と同じ円の上で、中心から見た角度がstepの倍数になる点。"""
+        center, start = self.points
+        turn = math.degrees(math.atan2(p[1] - center[1], p[0] - center[0]))
+        return polar(center, dist(center, start), round(turn / step) * step)
+
+    def _aim(self, ev):
+        p = super()._aim(ev)
+        if len(self.points) == 2:
+            if self.target.kind == "grid" and not ev.shift:
+                p = self._at_step(ev.point, self.TURN_STEP)
+                self.target = Snap(p, None)
+            self._follow(p)
+        return p
+
+    def _follow(self, p: Point) -> None:
+        """カーソルがどちら回りに動いたかを覚える。1周を超えたら、同じ向きで始点から数え直す。"""
+        if dist(p, self.points[0]) <= TOL:
+            return
+        now = arc_turn(*self.points, p, 1.0)
+        self.turned += math.remainder(now - self.turned, 360)
+        if abs(self.turned) >= 360:
+            self.turned -= math.copysign(360, self.turned)
+
+    def _fixed(self, p):
+        if len(self.points) == 1:
+            return super()._fixed(p)
+        ((index, value),) = self.locked.items()
+        return self.inputs.placed(self.points, index, value)
+
+    def set_field(self, index, value):
+        if len(self.points) == 2:
+            self.locked = {}  # 終点の角度と中心角は、後から入力した方だけを使う
+        super().set_field(index, value)
+
+    def _add(self, p):
+        done = super()._add(p)
+        if len(self.points) < 2:
+            self.turned = 0.0
+        return done
+
+    def cancel(self):
+        self.turned = 0.0
+        return super().cancel()
+
+
 # --- 選択・移動・変形 -----------------------------------------------------
 
 
@@ -381,7 +469,7 @@ class _Drag:
     mode: str  # move / grip / rotate / marquee
     origin: Point
     active: bool = False  # 一定以上動かして、クリックではなくドラッグになったか
-    hit: int = 0
+    hit: frozenset[int] = frozenset()  # 動かさずに離したときに選ぶ図形
     grip: int = 0
     anchor: Point | None = None  # 移動時に吸着させる、図形側の点
     offset: Point = (0.0, 0.0)  # つかんだ場所から、吸着させる点までの差
@@ -394,13 +482,20 @@ class _Drag:
 
 class SelectTool(Tool):
     name = "select"
-    hint = "クリックで選択、ドラッグで移動か囲み選択（左へ囲むと触れた図形も選択）"
     TURN_STEP: ClassVar[float] = 1.0  # 回転の刻み [°]
     TURN_STEP_SHIFT: ClassVar[float] = 15.0
 
     def __init__(self, editor: Editor) -> None:
         super().__init__(editor)
         self.drag: _Drag | None = None
+        self._hovers: frozenset[int] = frozenset()
+
+    @property
+    def hint(self) -> str:
+        selected = self._selected()
+        if len(selected) == 1 and selected[0].stems:
+            return "丸いハンドルのドラッグで曲がり方を変更（Shiftを押すと、滑らかな点と角を切り替え）"
+        return "クリックで選択、ドラッグで移動か囲み選択（左へ囲むと触れた図形も選択）"
 
     def _grips(self) -> list[tuple[Point, str]]:
         """変形用のつまみは、選択が1つだけのときに限って出す。回転用のつまみは最後に加える。"""
@@ -457,7 +552,7 @@ class SelectTool(Tool):
 
     def down(self, ev: Pointer) -> None:
         ed = self.editor
-        self.hover = None
+        self.hover, self._hovers = None, frozenset()
         self.drag = None
         near = [
             # 重なっているときは、形を調整するつまみを優先する
@@ -470,22 +565,22 @@ class SelectTool(Tool):
             self.drag = _Drag("rotate" if kind == "rotate" else "grip", ev.point, grip=i)
             return
         additive = ev.shift or ev.ctrl
-        hit, target = self._pick(ev)
+        hit, chosen, target = self._pick(ev)
         if hit is None:
             if not additive:
                 ed.selection = frozenset()
                 ed.first_pick = None
             self.drag = _Drag("marquee", ev.point, base=ed.selection)
             return
-        if not ed.selection or not (additive or hit in ed.selection):
+        held = chosen <= ed.selection
+        if not ed.selection or not (additive or held):
             ed.first_pick = hit
-        if additive:
-            ed.selection ^= {hit}
-            if hit not in ed.selection:
-                return
-        elif hit not in ed.selection:
-            ed.selection = frozenset({hit})
-        self.drag = _Drag("move", ev.point, hit=0 if additive else target)
+        if additive and held:
+            ed.selection -= chosen
+            return
+        if not held:
+            ed.selection = ed.selection | chosen if additive else chosen
+        self.drag = _Drag("move", ev.point, hit=frozenset() if additive else target)
         selected = self._selected()
         if len(selected) == 1 and isinstance(selected[0], TextShape):  # 図形の中央などに合わせる
             self.drag.anchor = x, y = selected[0].at
@@ -495,23 +590,33 @@ class SelectTool(Tool):
             snap = find_snap(figures, ev.point, SNAP_PX * ev.px, None)
             self.drag.anchor = snap.point if snap.kind else None
 
-    def _pick(self, ev: Pointer) -> tuple[int | None, int | None]:
-        """カーソルの下の図形と、クリックだけで終わったときに選ぶ図形。
+    def _pick(self, ev: Pointer) -> tuple[int | None, frozenset[int], frozenset[int]]:
+        """カーソルの下の図形、押したときに選ぶ図形、クリックだけで終わったときに選ぶ図形。
 
         図形の中に書いた文字は、その図形の一部として扱う。図形がすでに選ばれているときに
-        クリックすると、文字だけを選ぶ。
+        クリックすると、文字だけを選ぶ。グループも同じように、選ばれているときにクリックすると、
+        中の1つだけを選ぶ。その後は、同じグループのほかの図形も1つずつ選べる。
         """
         ed = self.editor
         hit = ed.pick(ev, inside=True)
-        holder = ed.doc.holder(hit) if hit and hit not in ed.selection else None
-        if holder is None:
-            return hit, hit
-        return holder, hit if holder in ed.selection else holder
+        if hit is None:
+            return None, frozenset(), frozenset()
+        holder = ed.doc.holder(hit) if hit not in ed.selection else None
+        body = holder or hit
+        family = ed.doc.family(body)
+        if len(family) > 1 and not (ed.selection and ed.selection < family):
+            return body, family, frozenset({body}) if ed.selection == family else family
+        inner = hit if holder in ed.selection else body
+        return body, frozenset({body}), frozenset({inner})
+
+    @property
+    def hovers(self):
+        return self._hovers
 
     def move(self, ev: Pointer) -> None:
         d = self.drag
         if d is None:
-            self.hover = self._pick(ev)[0]
+            self.hover, self._hovers, _ = self._pick(ev)
             return
         if not d.active and dist(ev.point, d.origin) <= DRAG_PX * ev.px:
             return
@@ -536,8 +641,9 @@ class SelectTool(Tool):
                 self.editor.commit(d.change.apply(self.editor.doc))
         elif d.hit:
             # 複数選択中に1つをクリックしたら、その図形だけの選択にする
-            self.editor.selection = frozenset({d.hit})
-            self.editor.first_pick = d.hit
+            self.editor.selection = d.hit
+            if self.editor.first_pick not in d.hit:
+                self.editor.first_pick = min(d.hit)
 
     def _drag_move(self, d: _Drag, ev: Pointer) -> None:
         ed = self.editor
@@ -576,7 +682,8 @@ class SelectTool(Tool):
             if isinstance(shape, WireShape) and d.grip < 2:
                 new = reconnected(ed.doc, shape, d.grip, d.snap.point, ed.grid)
             else:
-                new = shape.with_grip(d.grip, d.snap.point)
+                move = shape.with_grip_shifted if ev.shift else shape.with_grip
+                new = move(d.grip, d.snap.point)
         except ShapeError:
             return  # 大きさ0などになる位置では、直前の形を保つ
         d.change = reshaped(ed.doc, new, ed.grid) if new != shape else Change()
@@ -605,9 +712,11 @@ class SelectTool(Tool):
         d.corner = ev.point
         box = bbox_of((d.origin, ev.point))
         crossing = ev.point[0] < d.origin[0]
-        self.editor.selection = d.base | {
-            s.id for s in self.editor.doc.shapes if in_marquee(s, box, crossing)
-        }
+        doc = self.editor.doc
+        found = {s.id for s in doc.shapes if in_marquee(s, box, crossing)}
+        # グループは、囲み方に応じて、1つでも触れるか、すべてが枠に入れば全体を選ぶ
+        whole = (family for family in doc.families(found) if crossing or family <= found)
+        self.editor.selection = d.base.union(*whole)
 
     def cancel(self) -> bool:
         d, self.drag = self.drag, None
@@ -618,12 +727,14 @@ class SelectTool(Tool):
     def overlay(self) -> Overlay:
         d = self.drag
         if d is None or not d.active:
-            return Overlay(grips=self._grips())
+            selected = self._selected()
+            return Overlay(grips=self._grips(), stems=selected[0].stems if len(selected) == 1 else ())
         if d.mode == "marquee":
             return Overlay(marquee=(d.origin, d.corner))
         doc = self.editor.doc
         return Overlay(
             preview=d.change.shapes,
+            stems=[stem for s in d.change.shapes for stem in s.stems] if d.mode == "grip" else (),
             dimmed=d.change.ids,
             snap=d.snap,
             label=d.label,

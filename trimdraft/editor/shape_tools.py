@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import ClassVar
 
 from ..geometry import (
     SLIVER,
     TOL,
+    Bezier,
     Chain,
     Line,
+    Point,
     Region,
     contains,
     dist,
@@ -30,7 +33,7 @@ from ..model import (
 from .gallery import Item
 from .inputs import BOX, POLAR
 from .snap import Snap, near_box
-from .tools import SNAP_PX, DrawTool, Overlay, Pointer, Tool, _align_45, _square
+from .tools import DRAG_PX, SNAP_PX, DrawTool, Overlay, Pointer, Tool, _align_45, _square
 
 
 class ShapeTool(DrawTool):
@@ -98,13 +101,14 @@ class PolylineTool(DrawTool):
 
     name = "polyline"
     inputs = POLAR
+    enough: ClassVar[int] = 3  # 閉じた図形にできる点の数
 
     @property
     def hint(self) -> str:
         if not self.points:
             return "始点をクリック"
         text = "次の点をクリック（ダブルクリックかEnterで終了"
-        return text + ("、最初の点をクリックで閉じる）" if len(self.points) > 2 else "）")
+        return text + ("、最初の点をクリックで閉じる）" if len(self.points) >= self.enough else "）")
 
     def constrain(self, p):
         return _align_45(self.points[-1], p)
@@ -117,11 +121,11 @@ class PolylineTool(DrawTool):
         return shape_from_chain(chain)
 
     def _closes(self, p) -> bool:
-        return len(self.points) > 2 and dist(p, self.points[0]) <= TOL
+        return len(self.points) >= self.enough and dist(p, self.points[0]) <= TOL
 
     def _aim(self, ev):
         # 描いている途中の線は図面にないので、最初の点への吸着はここで行う
-        if len(self.points) > 2 and dist(ev.point, self.points[0]) <= SNAP_PX * ev.px:
+        if len(self.points) >= self.enough and dist(ev.point, self.points[0]) <= SNAP_PX * ev.px:
             self.target = Snap(self.points[0], "end")
             return self.points[0]
         return super()._aim(ev)
@@ -194,6 +198,93 @@ class CurveTool(PolylineTool):
         if not closed and len(chain.curves) == 1:
             return shape_from_chain(chain)
         return CurveShape(tuple(points), closed)
+
+
+class BezierTool(PolylineTool):
+    """点と、その前後のハンドルを置いて曲線を描く。クリックだけの点どうしは、直線で結ぶ。"""
+
+    name = "bezier"
+    enough = 2
+
+    def __init__(self, editor) -> None:
+        super().__init__(editor)
+        self.handles: dict[int, Point] = {}  # 点の番号と、次の点の側へ出るハンドルの先
+        self._holding = False  # 点を置いた後、ボタンを押したままか
+
+    @property
+    def hint(self) -> str:
+        if not self.points:
+            return "始点をクリック。そのままドラッグすると、曲線の向きになるハンドルが出ます"
+        text = "次の点をクリックで角、ドラッグで滑らかな点（Enterかダブルクリックで終了"
+        return text + ("、最初の点をクリックで閉じる）" if len(self.points) >= self.enough else "）")
+
+    def join(self, points, closed):
+        around = [*points, points[0]] if closed else points
+        curves = []
+        for i, (p, q) in enumerate(zip(around, around[1:])):
+            j = (i + 1) % len(points)
+            ahead, back = self.handles.get(i, p), self.handles.get(j, q)
+            if ahead == p and back == q:
+                curves.append(Line(p, q))
+            else:
+                b = Bezier(p, ahead, (2 * q[0] - back[0], 2 * q[1] - back[1]), q)
+                curves += b.chain.curves
+        chain = Chain(tuple(curves), closed).simplified()
+        if closed and abs(signed_area(chain)) <= SLIVER * chain.length:
+            raise ShapeError("囲む範囲がないため、閉じた図形になりません")
+        return shape_from_chain(chain)
+
+    def fields(self):
+        return () if self._holding else super().fields()
+
+    def down(self, ev):
+        if not self.points:
+            self.handles = {}
+        count = len(self.points)
+        self._put(ev)
+        self._holding = len(self.points) > count
+
+    def move(self, ev):
+        if not self._holding:
+            return super().move(ev)
+        i = len(self.points) - 1
+        self.handles.pop(i, None)
+        p = self._aim(ev)
+        if dist(ev.point, self.points[i]) > DRAG_PX * ev.px and dist(p, self.points[i]) > TOL:
+            self.handles[i] = p
+
+    def up(self, ev):
+        if self._holding:
+            self.move(ev)
+            self._holding = False
+            self._locate(ev)
+
+    def confirm(self):
+        super().confirm()
+        self._holding = False
+
+    def undo(self):
+        self._holding = False
+        active = super().undo()
+        self.handles.pop(len(self.points), None)
+        return active
+
+    def cancel(self):
+        self._holding = False
+        return super().cancel()
+
+    def overlay(self):
+        if not self._holding:
+            result = super().overlay()
+        else:
+            result = Overlay(snap=self.target)
+            if len(self.points) > 1:
+                result.preview = [self.styled(self.join(self.points, False))]
+        i = len(self.points) - 1
+        if tip := self.handles.get(i) if self.points else None:
+            x, y = p = self.points[i]
+            result.stems = [(p, tip), (p, (2 * x - tip[0], 2 * y - tip[1]))]
+        return result
 
 
 class PaintTool(Tool):

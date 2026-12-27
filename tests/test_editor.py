@@ -945,7 +945,7 @@ class RandomOperationTest(EditorCase):
     def check_random_operations(self, seed):
         rng = random.Random(seed)
         start = self.ed.doc
-        combined, dimensions, kinds = 0, set(), set()
+        combined, dimensions, kinds, grouped = 0, set(), set(), False
         if seed % 2:
             self.send("settings", gridSnap=False, objectSnap=False)
         for _ in range(155):  # 36種類の乱数を合わせて、操作ごとに100回以上になる
@@ -956,16 +956,18 @@ class RandomOperationTest(EditorCase):
                 + ["extend", "corner", "split", "join", "explode", "undo"]
                 + ["fillet", "chamfer", "offset"]
                 + ["gallery"] * 2
-                + ["polyline", "curve", "arrow", "paint", "style", "transform", "order", "grip"]
+                + ["polyline", "curve", "bezier", "arrow", "paint", "style", "transform", "order", "grip"]
                 + ["dimension"] * 3
                 + ["center", "hatch", "move", "sheet", "measure"]
                 + ["wire", "symbol", "text"] * 3
                 + ["align", "distribute", "duplicate", "copy", "delete"]
+                + ["group"] * 3
+                + ["ungroup"]
             )
             keys = {"shift": rng.random() < 0.3}
             spots = [(rng.uniform(0, 60), rng.uniform(0, 60)) for _ in range(4)]
             if kind == "draw":
-                self.tool(rng.choice(("line", "rect", "circle", "arc")))
+                self.tool(rng.choice(("line", "rect", "circle", "arc", "center_arc")))
                 for p in spots[:3]:
                     self.click(*p, **keys)
                     if self.ed.state()["fields"] and rng.random() < 0.3:
@@ -982,9 +984,14 @@ class RandomOperationTest(EditorCase):
                 self.ed.selection = frozenset(s.id for s in self.shapes if s.closed)
                 self.send(kind, operation=rng.choice(OPERATIONS))
                 combined += "合成して" in self.ed.message
-            elif kind in ("split", "join", "explode"):
+            elif kind in ("split", "join", "explode", "ungroup"):
                 self.tool("select")
                 self.drag(*spots[:2])
+                self.send(kind)
+            elif kind == "group":
+                self.tool("select")
+                ids = [s.id for s in self.shapes]
+                self.ed.selection = frozenset(rng.sample(ids, min(len(ids), rng.randint(2, 4))))
                 self.send(kind)
             elif kind == "undo":
                 self.send("undo")
@@ -995,6 +1002,16 @@ class RandomOperationTest(EditorCase):
                 self.tool(kind)
                 for p in spots[: rng.randint(1, 4)]:
                     self.click(*p, **keys)
+                if rng.random() < 0.5:
+                    self.click(*spots[0])
+                self.send("enter")
+            elif kind == "bezier":
+                self.tool(kind)
+                for p in spots[: rng.randint(1, 4)]:
+                    if rng.random() < 0.6:
+                        self.drag(p, (p[0] + rng.uniform(-15, 15), p[1] + rng.uniform(-15, 15)), **keys)
+                    else:
+                        self.click(*p, **keys)
                 if rng.random() < 0.5:
                     self.click(*spots[0])
                 self.send("enter")
@@ -1080,11 +1097,14 @@ class RandomOperationTest(EditorCase):
             doc = self.ed.doc
             loaded = Document.from_json(doc.to_json())
             self.assertEqual((loaded.shapes, loaded.sheet), (doc.shapes, doc.sheet))
+            self.assertEqual(loaded.live_groups, doc.live_groups)
+            grouped = grouped or bool(doc.live_groups)
             self.assertEqual({s.unit for s in self.shapes if s.is_note} - {doc.sheet.unit}, set())
             dimensions |= {s.kind for s in self.shapes if s.is_note}
             kinds |= {s.kind for s in self.shapes}
         self.assertGreater(len(self.ed._undo), 30)
         self.assertGreater(combined, 0)
+        self.assertTrue(grouped)
         self.assertGreater(len(dimensions), 0)
         self.assertLessEqual({"wire", "symbol", "text"}, kinds)
         # どんな図面でも書き出せて、DXFは同じ範囲に読み戻せる

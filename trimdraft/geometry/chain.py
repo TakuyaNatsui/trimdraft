@@ -139,16 +139,27 @@ class Chain:
         return Chain(tuple(result), self.closed)
 
 
+def follows(a: Curve, b: Curve) -> bool:
+    """同じベジエ曲線を近似した線で、aの続きがbになっているか。"""
+    if not (a.origin and b.origin):
+        return False
+    (base, a0, a1), (other, b0, b1) = a.origin, b.origin
+    return abs(a1 - b0) <= SLIVER and (a0 < a1) == (b0 < b1) and base == other
+
+
 def _merge(a: Curve, b: Curve) -> Curve | None:
     """aの終点からbへ同じ向きに続くとき、1本にした線を返す。"""
+    if (a.origin or b.origin) and not follows(a, b):
+        return None
+    origin = a.origin and (a.origin[0], a.origin[1], b.origin[2])
     if not same_carrier(a, b) or dist(a.p1, b.p0) > SLIVER:
         return None
     (ax, ay), (bx, by) = a.direction(1), b.direction(0)
     if ax * bx + ay * by <= 0:
         return None
     if isinstance(a, Line):
-        return Line(a.p0, b.p1)
+        return Line(a.p0, b.p1, origin)
     sweep = a.sweep + b.sweep
     if abs(sweep) >= math.tau - SLIVER / a.radius:
         sweep = math.copysign(math.tau, sweep)
-    return Arc(a.center, a.radius, a.angle, sweep)
+    return Arc(a.center, a.radius, a.angle, sweep, origin)

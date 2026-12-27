@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Collection, Sequence
 
-from .chain import SLIVER, Chain
+from .chain import SLIVER, Chain, follows
 from .curves import Arc, Curve, Line, Point, dist
 from .edit import EditError
 from .intersect import carrier_intersections
@@ -31,7 +31,8 @@ def pieces(chain: Chain) -> list[tuple[int, ...]]:
     """線の番号を、編集するときの単位ごとにまとめる。
 
     楕円や自由曲線は多数の円弧でできているため、SPAN本以上の円弧がなめらかに続く部分は
-    1本の曲線として扱う。ほかの線は1本ずつになる。閉じた並びでは、始点をまたいでまとめる。
+    1本の曲線として扱う。ベジエ曲線を近似した円弧も、元の曲線ごとにまとめる。ほかの線は
+    1本ずつになる。閉じた並びでは、始点をまたいでまとめる。
     """
     curves, n = chain.curves, len(chain.curves)
 
@@ -39,13 +40,15 @@ def pieces(chain: Chain) -> list[tuple[int, ...]]:
         a, b = curves[i - 1], curves[i]
         if n == 1 or (i == 0 and not chain.closed):
             return False
+        if a.origin or b.origin:
+            return follows(a, b)
         return isinstance(a, Arc) and isinstance(b, Arc) and abs(turn_between(a, b)) <= SMOOTH
 
     starts = [i for i in range(n) if not continues(i)] or [0]
     result: list[tuple[int, ...]] = []
     for start, end in zip(starts, [*starts[1:], starts[0] + n]):
         run = tuple(i % n for i in range(start, end))
-        result += [run] if len(run) >= SPAN else [(i,) for i in run]
+        result += [run] if len(run) >= SPAN or curves[run[0]].origin else [(i,) for i in run]
     return result
 
 

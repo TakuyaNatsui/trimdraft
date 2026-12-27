@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from tests.test_editor import EditorCase
 from trimdraft.editor import EventError
-from trimdraft.geometry import Arc, dist, signed_area
+from trimdraft.geometry import Arc, dist, signed_area, smooth_through
 from trimdraft.model import (
     CircleShape,
     CurveShape,
@@ -352,7 +352,7 @@ class InheritTest(EditorCase):
     def test_extend_into_circle_drops_arrows(self):
         """1周延びて円になった図形に、使えない書式を残さない。"""
         points = (10, 0), (0, 10), (-10, 0)
-        curve = CurveShape(points, style=Style(end="open", dash="dash"))
+        curve = PathShape(tuple(smooth_through(points)), style=Style(end="open", dash="dash"))
         self.load(curve)
         self.tool("extend")
         self.click(*curve.curves[-1].point(0.95))  # 延ばした先で、自分の始点に当たる

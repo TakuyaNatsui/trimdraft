@@ -123,6 +123,8 @@ function updateUi() {
   for (const b of document.querySelectorAll("[data-turn]")) b.disabled = !state.canTurn;
   for (const b of document.querySelectorAll("[data-order]")) b.disabled = !state.selection.length;
   $("align").disabled = state.selection.length < 2;
+  $("group").disabled = !state.canGroup;
+  $("ungroup").disabled = !state.canUngroup;
   updateStyle();
   updateFields();
   updateWriting();
@@ -217,6 +219,8 @@ onClick("delete", () => post({type: "delete"}));
 onClick("split", () => post({type: "split"}));
 onClick("join", () => post({type: "join"}));
 onClick("explode", () => post({type: "explode"}));
+onClick("group", () => post({type: "group"}));
+onClick("ungroup", () => post({type: "ungroup"}));
 onClick("fit", () => fit());
 onClick("new", newFile);
 onClick("open", openFile);
@@ -684,6 +688,7 @@ const TOOL_KEYS = {
   KeyD: "dimension", KeyM: "center", KeyH: "hatch",
   KeyN: "wire", KeyX: "text",
 };
+const SHIFT_TOOL_KEYS = {KeyA: "center_arc", KeyS: "bezier"};
 
 addEventListener("keydown", (e) => {
   if ($("discard").open || document.querySelector(":popover-open")) return;
@@ -702,6 +707,7 @@ addEventListener("keydown", (e) => {
       KeyX: () => post({type: "cut"}),
       KeyV: () => post({type: "paste"}),
       KeyD: () => post({type: "duplicate"}),
+      KeyG: () => post({type: e.shiftKey ? "ungroup" : "group"}),
       KeyS: () => saveFile(e.shiftKey),
       KeyO: openFile,
       KeyP: printDrawing,
@@ -713,7 +719,8 @@ addEventListener("keydown", (e) => {
     } else if (typeNumber(e)) {
       return;
     } else if (e.code in TOOL_KEYS) {
-      action = () => selectTool(TOOL_KEYS[e.code]);
+      const tool = (e.shiftKey && SHIFT_TOOL_KEYS[e.code]) || TOOL_KEYS[e.code];
+      action = () => selectTool(tool);
     } else {
       action = {
         KeyF: fit,
@@ -933,6 +940,7 @@ function draw() {
   drawGrid(state.gridSize);
   for (const marks of scene.sheet?.drawn ?? []) drawShape(marks, 1);
   const {overlay} = state;
+  const hovers = new Set(state.hovers);
   const selected = new Set(state.selection), dimmed = new Set(overlay.dimmed);
   for (const s of scene.shapes) {
     if (s.id !== state.editing?.id) drawShape(s, dimmed.has(s.id) ? 0.25 : 1); // 直している文字は、入力欄に出ている
@@ -942,7 +950,7 @@ function draw() {
     if (dimmed.has(s.id)) continue;
     if (s.id === state.base && s.closed && selected.size > 1) fill(s, COLOR.area);
     if (selected.has(s.id)) outline(s, COLOR.halo, 5);
-    else if (mouse && s.id === state.hover) outline(s, COLOR.hover, 5);
+    else if (mouse && hovers.has(s.id)) outline(s, COLOR.hover, 5);
   }
   for (const s of overlay.preview) {
     if (s.closed && !s.fill) fill(s, COLOR.area);
@@ -951,7 +959,8 @@ function draw() {
   }
   for (const dot of overlay.dots ?? scene.dots) drawDot(...dot);
   for (const s of overlay.erase) outline(s, COLOR.erase, 3);
-  for (const [x, y, kind] of overlay.grips) drawGrip(...toScreen(x, y), kind);
+  for (const stem of overlay.stems) drawStem(...stem);
+  for (const [x, y, kind] of overlay.grips) if (kind !== "handle") drawGrip(...toScreen(x, y), kind);
   if (overlay.marquee) drawMarquee(overlay.marquee);
   if (overlay.snap && mouse) drawSnap(...overlay.snap);
   drawLabel(overlay);
@@ -1106,6 +1115,24 @@ function drawGrid(size) {
     (x) => ctx.fillRect(Math.round(toScreen(x, 0)[0]), 0, 1, h));
   lines(view.top - h / view.scale, view.top,
     (y) => ctx.fillRect(0, Math.round(toScreen(0, y)[1]), w, 1));
+}
+
+// 曲線の点から出るハンドル
+function drawStem(x0, y0, x1, y1) {
+  const [ax, ay] = toScreen(x0, y0), [bx, by] = toScreen(x1, y1);
+  ctx.setLineDash([]);
+  ctx.strokeStyle = COLOR.select;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(bx, by);
+  ctx.stroke();
+  ctx.fillStyle = "#fff";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(bx, by, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
 }
 
 function drawGrip(x, y, kind) {

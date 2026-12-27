@@ -14,6 +14,9 @@ from .curves import TOL, Arc, Curve, Line, Point, dist
 # 弓形の高さがこれ以下の円弧は、線分にする [mm]
 FLAT = 1e-7
 
+# 半径がこれを超える円弧も、図面で扱える範囲を超えないように、線分にする [mm]
+MAX_RADIUS = 5e6
+
 
 def tolerance(size: float) -> float:
     """大きさsizeの曲線を円弧で表すときに許す、元の曲線からのずれ [mm]。"""
@@ -29,6 +32,8 @@ def tangent_arc(p0: Point, direction: Point, p1: Point) -> Curve:
     if chord * abs(half) <= 2 * FLAT or math.pi - abs(half) < 1e-6:
         return Line(p0, p1)
     r = chord / (2 * math.sin(half))  # 左に曲がるとき正
+    if abs(r) > MAX_RADIUS:
+        return Line(p0, p1)
     cx, cy = p0[0] - uy * r, p0[1] + ux * r
     return Arc((cx, cy), abs(r), math.atan2(p0[1] - cy, p0[0] - cx), 2 * half)
 
@@ -110,6 +115,22 @@ def ellipse_arc(center: Point, rx: float, ry: float, a0: float, a1: float) -> li
     return [c for a, b in zip(stops, stops[1:]) for c in follow(point, velocity, a, b, limit)]
 
 
+def sine_wave(width: float, height: float) -> list[Curve]:
+    """左端の中央から上がり始める、1周期の正弦曲線。左下が原点の、幅widthと高さheightの枠に収まる。"""
+    k, r = math.tau / width, height / 2
+
+    def point(x: float) -> Point:
+        return x, r + r * math.sin(k * x)
+
+    def velocity(x: float) -> Point:
+        return 1.0, r * k * math.cos(k * x)
+
+    # 山と谷の頂点と、傾きが最も急な中央がずれないように、必ずそこで区切る
+    stops = [width * i / 4 for i in range(5)]
+    limit = tolerance(max(width, height))
+    return [c for a, b in zip(stops, stops[1:]) for c in follow(point, velocity, a, b, limit)]
+
+
 def bezier(p0: Point, p1: Point, p2: Point, p3: Point) -> list[Curve]:
     """3次ベジエ曲線。"""
     points = p0, p1, p2, p3
@@ -121,16 +142,27 @@ def bezier(p0: Point, p1: Point, p2: Point, p3: Point) -> list[Curve]:
             sum(w * v[1] for w, v in zip(weights, values)),
         )
 
+    size = max(dist(p0, p) for p in points)
+    if size <= TOL:
+        return []
+
     def point(t: float) -> Point:
         s = 1 - t
         return mix((s * s * s, 3 * s * s * t, 3 * s * t * t, t * t * t), points)
 
     def velocity(t: float) -> Point:
         s = 1 - t
-        return mix((s * s, 2 * s * t, t * t), steps)
+        v = mix((s * s, 2 * s * t, t * t), steps)
+        if math.hypot(*v) > 1e-9 * size:
+            return v
+        # 端にハンドルがないときなどは速さが0になるので、そこからの進み方で向きを決める
+        a, b = (t, t + 1e-6) if t < 0.5 else (t - 1e-6, t)
+        p, q = point(a), point(b)
+        return (q[0] - p[0], q[1] - p[1]) if p != q else (1.0, 0.0)
 
-    size = max(dist(p0, p) for p in points)
-    return follow(point, velocity, 0.0, 1.0, tolerance(size))
+    stops = (0.0, 0.5, 1.0) if dist(p0, p3) <= TOL else (0.0, 1.0)  # 両端が同じ点なら、輪になっている
+    limit = tolerance(size)
+    return [c for a, b in zip(stops, stops[1:]) for c in follow(point, velocity, a, b, limit)]
 
 
 def nurbs(
@@ -205,13 +237,24 @@ def _rational(controls: Sequence[_Raised]) -> list[Curve]:
 
 
 def smooth_through(points: Sequence[Point], closed: bool = False) -> list[Curve]:
-    """すべての点を順に通る、なめらかな曲線。
-
-    各点での向きは、前後の点とあわせた3点を通る円の接線をもとに決める。
-    """
+    """すべての点を順に、through_directionsの向きに通る、円弧の列。"""
     n = len(points)
     if n == 2:
         return [Line(*points)]
+    directions = through_directions(points, closed)
+    curves: list[Curve] = []
+    for i in range(n if closed else n - 1):
+        j = (i + 1) % n
+        curves += biarc(points[i], directions[i], points[j], directions[j])
+    return curves
+
+
+def through_directions(points: Sequence[Point], closed: bool = False) -> list[Point]:
+    """すべての点を順になめらかに通るときの、各点での向き。
+
+    前後の点とあわせた3点を通る円の接線をもとに決める。
+    """
+    n = len(points)
     directions: list[Point] = []
     for i in range(n):
         if closed or 0 < i < n - 1:
@@ -221,11 +264,7 @@ def smooth_through(points: Sequence[Point], closed: bool = False) -> list[Curve]
     if not closed:  # 端では、隣の点での向きから円弧1本でつながる向きにする
         directions[0] = _mirrored(directions[1], points[0], points[1])
         directions[-1] = _mirrored(directions[-2], points[-1], points[-2])
-    curves: list[Curve] = []
-    for i in range(n if closed else n - 1):
-        j = (i + 1) % n
-        curves += biarc(points[i], directions[i], points[j], directions[j])
-    return curves
+    return directions
 
 
 def _through_direction(a: Point, p: Point, b: Point) -> Point:

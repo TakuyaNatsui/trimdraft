@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_right
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from itertools import combinations
 
 from .chain import SLIVER, Chain
-from .curves import TOL, Arc, Curve, Line, Point, dist
+from .curves import TOL, Arc, Curve, Line, Point, dist, overlaps
 from .intersect import carrier_intersections, same_carrier, touch_points
 
 
@@ -26,12 +25,15 @@ def cut_positions(chain: Chain, others: Iterable[Chain], corners: bool = False) 
     cornersがTrueなら、chainの角でも切る。
     """
     found: list[float] = []
-    others = list(others)
-    for i, a in enumerate(chain.curves):
-        for other in others:
-            for b in other.curves:
-                found += [chain.position(i, p) for p in touch_points(a, b)]
-    for i, j in combinations(range(len(chain.curves)), 2):
+    n = len(chain.curves)
+    curves = [*chain.curves, *(b for other in others for b in other.curves)]
+    pairs = sorted(_near_pairs(curves, n))
+    for i, k in pairs:
+        if k >= n:
+            found += [chain.position(i, p) for p in touch_points(curves[i], curves[k])]
+    for i, j in pairs:
+        if j >= n:
+            continue
         for p in touch_points(chain.curves[i], chain.curves[j]):
             si, sj = chain.position(i, p), chain.position(j, p)
             gap = sj - si
@@ -42,6 +44,19 @@ def cut_positions(chain: Chain, others: Iterable[Chain], corners: bool = False) 
     if corners:
         found += chain.offsets[:-1]
     return chain.distinct(found)
+
+
+def _near_pairs(curves: Sequence[Curve], n: int) -> Iterator[tuple[int, int]]:
+    """交わる可能性のある、範囲が重なる2本の番号。小さい方の番号はn未満のものに限る。"""
+    boxes = [c.bbox for c in curves]
+    active: list[int] = []
+    for i in sorted(range(len(curves)), key=lambda i: boxes[i][0]):  # 左から順に、x方向に重なるものを比べる
+        box = boxes[i]
+        active = [j for j in active if boxes[j][2] + SLIVER >= box[0]]
+        for j in active:
+            if (i < n or j < n) and overlaps(box, boxes[j], SLIVER):
+                yield (i, j) if i < j else (j, i)
+        active.append(i)
 
 
 @dataclass(frozen=True)
@@ -288,7 +303,7 @@ def _twin_lines(a: Chain, b: Chain, reach: float) -> bool:
 
 
 def _connect(curves: list[Curve], closed: bool, gap: float) -> list[Curve]:
-    """隣り合う線の端のずれをなくす。円弧は変えず、線分の端を動かす。
+    """隣り合う線の端のずれをなくす。円弧や曲線は変えず、線分の端を動かす。
 
     TOL以内のずれは、座標に端数が入らないようにそのまま残す。
     """
@@ -301,12 +316,13 @@ def _connect(curves: list[Curve], closed: bool, gap: float) -> list[Curve]:
         a, b = curves[i], curves[j]
         p, q = a.p1, b.p0
         if (j or closed) and dist(p, q) > TOL:
-            if isinstance(a, Line) and isinstance(b, Line):
+            free_a, free_b = (isinstance(c, Line) and not c.origin for c in (a, b))
+            if free_a and free_b:
                 x = _meeting_point(a, b, gap)
                 curves[i], curves[j] = Line(a.p0, x), Line(x, b.p1)
-            elif isinstance(a, Line):
+            elif free_a:
                 curves[i] = Line(a.p0, q)
-            elif isinstance(b, Line):
+            elif free_b:
                 curves[j] = Line(p, b.p1)
             else:
                 bridge = Line(p, q)
@@ -336,7 +352,9 @@ def _hull(lines: Sequence[Line]) -> Line:
 
 def _merge_overlaps(items: list[Joined], gap: float) -> list[Joined]:
     """1本だけの線のうち、同じ直線・同じ円の上で重なるか続くものをまとめる。"""
-    single = [i for i, item in enumerate(items) if len(item.chain.curves) == 1]
+    single = [
+        i for i, item in enumerate(items) if len(c := item.chain.curves) == 1 and not c[0].origin
+    ]
     curve = {i: items[i].chain.curves[0] for i in single}
     box = {i: curve[i].bbox for i in single}
     group = {i: i for i in single}

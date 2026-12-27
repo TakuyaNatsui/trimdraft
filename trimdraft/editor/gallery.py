@@ -22,6 +22,7 @@ class Item:
     flip: bool = False
     adjust: tuple[float, ...] | None = None
     ratio: float = 1.4  # アイコンの縦横比（幅/高さ）
+    directed: bool = False  # aからbへ向かうように、描いた方向で向きを変えるか。元の形は左上から右下へ向かう
 
     def shape(self, a: Point, b: Point) -> PresetShape:
         """aとbを対角とする範囲に描いた図形。"""
@@ -29,8 +30,11 @@ class Item:
         if self.quarters % 2:
             w, h = h, w
         center = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
-        angle = math.remainder(self.quarters * math.pi / 2, math.tau)
-        return PresetShape(self.preset, center, w, h, angle, self.flip, self.adjust)
+        angle, flip = math.remainder(self.quarters * math.pi / 2, math.tau), self.flip
+        if self.directed:  # 上下の反転は、左右を反転して180°回すのと同じ
+            up = b[1] > a[1]
+            angle, flip = math.pi if up else 0.0, (b[0] < a[0]) ^ up
+        return PresetShape(self.preset, center, w, h, angle, flip, self.adjust)
 
 
 @dataclass(frozen=True)
@@ -42,15 +46,25 @@ class LineItem:
     icon: str
 
 
-_LINES = {
+_LINES: dict[str, Item | LineItem] = {
     "line": LineItem("直線 (L)", "line", "M4 23 24 5"),
     "arrow_line": LineItem("矢印 (W)", "arrow", "M4 23 24 5M24 5l-8 2.5M24 5l-3 7.8"),
     "double_arrow_line": LineItem(
         "両矢印", "double_arrow", "M4 23 24 5M24 5l-8 2.5M24 5l-3 7.8M4 23l8-2.5M4 23l3-7.8"
     ),
     "arc_line": LineItem("円弧 (A)", "arc", "M4 22A18 18 0 0 1 24 8"),
+    "center_arc_line": LineItem(
+        "中心から描く円弧 (Shift+A)", "center_arc", "M24 20A16 16 0 0 0 8 4M6.500 20h3M8 18.500v3"
+    ),
+    "quarter_ellipse": Item("1/4楕円", "quarter_ellipse", directed=True),
+    "sine": Item("サインカーブ（1周期）", "sine", ratio=1.6),
     "polyline": LineItem("折れ線・多角形 (P)", "polyline", "M4 21 11 7l6 11 7-11"),
-    "curve": LineItem("曲線 (S)", "curve", "M4 20C10 2 17 28 24 8"),
+    "curve": LineItem("点を通る曲線 (S)", "curve", "M4 20C10 2 17 28 24 8"),
+    "bezier": LineItem(
+        "ベジェ曲線 (Shift+S)",
+        "bezier",
+        "M4 23C4 12 12 7 21 7M9 7H21M21 5.500h3v3h-3zM6 7a1.500 1.500 0 1 0 3 0 1.500 1.500 0 1 0-3 0",
+    ),
 }
 
 GROUPS: list[tuple[str, dict[str, Item | LineItem]]] = [
@@ -297,7 +311,7 @@ def _icon(item: Item) -> dict[str, str]:
     if "callout" in item.preset:  # しっぽの分だけ上に寄せる
         h *= 0.8
     x, y = (ICON - w) / 2, (ICON - h) / 2
-    shape = item.shape((x, y), (x + w, y + h))
+    shape = item.shape((x, y + h), (x + w, y))
     lines = [c for c in shape.chains if not c.closed]
     return {"face": svg_path(shape.faces, ICON), "lines": svg_path(lines, ICON)}
 

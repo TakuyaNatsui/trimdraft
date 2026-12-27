@@ -12,7 +12,6 @@ from ..model import (
     AngularDim,
     CenterLine,
     CenterMark,
-    CurveShape,
     Dimension,
     LinearDim,
     Note,
@@ -101,10 +100,10 @@ class NoteTool(Tool):
 def _is_freeform(shape: Shape, chain: Chain, index: int) -> bool:
     """楕円や曲線の一部か。半径や中心に意味がないので、寸法の対象にしない。"""
     curve, n = chain.curves[index], len(chain.curves)
+    if curve.origin:
+        return True
     if isinstance(curve, Line):
         return False
-    if isinstance(shape, CurveShape):
-        return True
     if not isinstance(shape, PresetShape):
         return False
     # 近似した円弧は、半径の違う円弧となめらかにつながっている

@@ -23,6 +23,7 @@ from ..geometry import (
     bezier,
     dist,
     ellipse_arc,
+    sine_wave,
 )
 
 QUARTER = math.pi / 2
@@ -331,6 +332,16 @@ def _brace(w, h, a, b):
     ]
 
 
+def _quarter_ellipse(w, h):
+    """左下を中心とする楕円の、右上の4分の1。左上から右下へ向かう。"""
+    return [Chain(tuple(ellipse_arc((0.0, 0.0), w, h, QUARTER, 0.0)))]
+
+
+def _sine(w, h):
+    """上がってから下がる、1周期の正弦曲線。"""
+    return [Chain(tuple(sine_wave(w, h)))]
+
+
 def _bracket(w, h, a):
     r = a * min(w, h)
     return [
@@ -598,6 +609,8 @@ PRESETS: dict[str, Preset] = {
             Handle((1,), lambda w, h, a, b: (w / 2, b * h)),
         ),
     ),
+    "quarter_ellipse": Preset("1/4楕円", _quarter_ellipse),
+    "sine": Preset("サインカーブ", _sine),
     "bracket": Preset(
         "大かっこ", _bracket, (Value(1 / 12, _height(0.5)),), (_edge_handle(lambda w, h, d: (0, h - d)),)
     ),

@@ -4,13 +4,35 @@ from __future__ import annotations
 
 import cmath
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .spans import Bezier
 
 Point = tuple[float, float]
 BBox = tuple[float, float, float, float]  # xmin, ymin, xmax, ymax
 
 # 2点を同一とみなす距離 [mm]
 TOL = 1e-6
+
+
+# 線が近似しているベジエ曲線と、その円弧の列の上での始点と終点の位置
+Origin = tuple["Bezier", float, float]
+
+
+def _part(origin: Origin | None, t0: float, t1: float) -> Origin | None:
+    """線のt0からt1までの部分の由来。線を延ばしたときは、もう元の曲線の一部ではない。"""
+    if origin is None or min(t0, t1) < -1e-9 or max(t0, t1) > 1 + 1e-9:
+        return None
+    b, s0, s1 = origin
+    a, c = (s0 if t <= 0 else s1 if t >= 1 else s0 + (s1 - s0) * t for t in (t0, t1))
+    return b, a, c
+
+
+def _back(origin: Origin | None) -> Origin | None:
+    return origin and (origin[0], origin[2], origin[1])
 
 
 def dist(a: Point, b: Point) -> float:
@@ -74,6 +96,7 @@ class Motion:
 class Line:
     p0: Point
     p1: Point
+    origin: Origin | None = field(default=None, compare=False, repr=False)
 
     def point(self, t: float) -> Point:
         """t=0で始点、t=1で終点。"""
@@ -82,11 +105,11 @@ class Line:
             self.p0[1] + (self.p1[1] - self.p0[1]) * t,
         )
 
-    @property
+    @cached_property
     def length(self) -> float:
         return dist(self.p0, self.p1)
 
-    @property
+    @cached_property
     def bbox(self) -> BBox:
         return bbox_of((self.p0, self.p1))
 
@@ -116,10 +139,11 @@ class Line:
         return Line(
             self.p0 if t0 == 0 else self.point(t0),
             self.p1 if t1 == 1 else self.point(t1),
+            _part(self.origin, t0, t1),
         )
 
     def reversed(self) -> Line:
-        return Line(self.p1, self.p0)
+        return Line(self.p1, self.p0, _back(self.origin))
 
     def moved(self, dx: float, dy: float) -> Line:
         return Line((self.p0[0] + dx, self.p0[1] + dy), (self.p1[0] + dx, self.p1[1] + dy))
@@ -136,6 +160,7 @@ class Arc:
     radius: float
     angle: float  # 始点の角度
     sweep: float
+    origin: Origin | None = field(default=None, compare=False, repr=False)
 
     def point(self, t: float) -> Point:
         a = self.angle + self.sweep * t
@@ -144,15 +169,15 @@ class Arc:
             self.center[1] + self.radius * math.sin(a),
         )
 
-    @property
+    @cached_property
     def p0(self) -> Point:
         return self.point(0.0)
 
-    @property
+    @cached_property
     def p1(self) -> Point:
         return self.point(1.0)
 
-    @property
+    @cached_property
     def length(self) -> float:
         return self.radius * abs(self.sweep)
 
@@ -165,7 +190,7 @@ class Arc:
         rel = angle - self.angle if self.sweep > 0 else self.angle - angle
         return (rel % math.tau) / abs(self.sweep)
 
-    @property
+    @cached_property
     def bbox(self) -> BBox:
         points = [self.p0, self.p1]
         cx, cy = self.center
@@ -197,10 +222,11 @@ class Arc:
         return -math.sin(a) * s, math.cos(a) * s
 
     def sub(self, t0: float, t1: float) -> Arc:
-        return Arc(self.center, self.radius, self.angle + self.sweep * t0, self.sweep * (t1 - t0))
+        angle, sweep = self.angle + self.sweep * t0, self.sweep * (t1 - t0)
+        return Arc(self.center, self.radius, angle, sweep, _part(self.origin, t0, t1))
 
     def reversed(self) -> Arc:
-        return Arc(self.center, self.radius, self.angle + self.sweep, -self.sweep)
+        return Arc(self.center, self.radius, self.angle + self.sweep, -self.sweep, _back(self.origin))
 
     def moved(self, dx: float, dy: float) -> Arc:
         return Arc((self.center[0] + dx, self.center[1] + dy), self.radius, self.angle, self.sweep)

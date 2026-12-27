@@ -6,6 +6,7 @@ import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
+from typing import Any
 
 from ..geometry import TOL, BBox, Motion, Point, bbox_of, overlaps
 from . import links
@@ -36,6 +37,7 @@ class Document:
     shapes: tuple[Shape, ...] = ()
     next_id: int = 1
     sheet: Sheet = Sheet()
+    groups: tuple[frozenset[int], ...] = ()  # グループごとの図形のid。入れ子にはなるが、一部だけは重ならない
 
     @cached_property
     def _index(self) -> dict[int, Shape]:
@@ -47,6 +49,42 @@ class Document:
 
     def get(self, shape_id: int) -> Shape:
         return self._index[shape_id]
+
+    @cached_property
+    def live_groups(self) -> tuple[frozenset[int], ...]:
+        """いまも2つ以上の図形があるグループ。外側のものほど先に並ぶ。"""
+        found = {g & self.ids for g in self.groups}
+        return tuple(sorted((g for g in found if len(g) > 1), key=lambda g: (-len(g), min(g))))
+
+    @cached_property
+    def _families(self) -> dict[int, frozenset[int]]:
+        result: dict[int, frozenset[int]] = {}
+        for group in self.live_groups:
+            for i in group:
+                result.setdefault(i, group)
+        return result
+
+    def family(self, id: int) -> frozenset[int]:
+        """最も外側のグループの、すべての図形。グループになっていなければ、その図形だけ。"""
+        return self._families.get(id) or frozenset({id})
+
+    def families(self, ids: Iterable[int]) -> set[frozenset[int]]:
+        """idsの図形を、最も外側のグループごとにまとめたもの。"""
+        return {self.family(i) for i in ids}
+
+    def grouped(self, ids: Iterable[int]) -> Document:
+        """idsの図形を1つのグループにする。すでにあるグループは、その中に入れ子で残す。"""
+        whole = frozenset().union(*self.families(ids))
+        return replace(self, groups=(*self.live_groups, whole))
+
+    def ungrouped(self, ids: Iterable[int]) -> Document:
+        """idsの図形が属する、最も外側のグループを解除する。"""
+        outer = self.families(ids)
+        return replace(self, groups=tuple(g for g in self.live_groups if g not in outer))
+
+    def _groups_with(self, added: Mapping[int, Iterable[int]]) -> tuple[frozenset[int], ...]:
+        """図形から分かれてできた図形を、元の図形と同じグループに加える。addedは元のidごとの新しいid。"""
+        return tuple(g.union(*(new for id, new in added.items() if id in g)) for g in self.groups)
 
     @cached_property
     def figures(self) -> tuple[Shape, ...]:
@@ -237,10 +275,12 @@ class Document:
         absorbed = [i for i, new in changes.items() if not new]
         shapes: list[Shape] = []
         next_id = self.next_id
+        added: dict[int, range] = {}
         for s in self.shapes:
             if s.id not in changes:
                 shapes.append(s)
                 continue
+            added[s.id] = range(next_id, next_id + max(len(changes[s.id]) - 1, 0))
             ends = [end for i in (s.id, *absorbed) for end in _arrow_ends(self.get(i))]
             for i, new in enumerate(changes[s.id]):
                 new = s.kept(new)
@@ -250,14 +290,16 @@ class Document:
                 else:
                     shapes.append(replace(new, id=next_id))
                     next_id += 1
-        return replace(self, shapes=tuple(shapes), next_id=next_id)
+        groups = self._groups_with(added)
+        return replace(self, shapes=tuple(shapes), next_id=next_id, groups=groups)
 
     def expanded(self, id: int, shapes: Sequence[Shape]) -> Document:
         """図形を、書式も決まったほかの図形に置き換える。すべてに新しいidを割り当てる。"""
         at = self.shapes.index(self.get(id))
         new = tuple(replace(s, id=self.next_id + i) for i, s in enumerate(shapes))
         rest = self.shapes[:at] + new + self.shapes[at + 1 :]
-        return replace(self, shapes=rest, next_id=self.next_id + len(new))
+        groups = self._groups_with({id: [s.id for s in new]})
+        return replace(self, shapes=rest, next_id=self.next_id + len(new), groups=groups)
 
     def remove(self, ids: Iterable[int]) -> Document:
         ids = set(ids)
@@ -272,6 +314,8 @@ class Document:
         }
         if sheet := self.sheet.to_dict():
             data["sheet"] = sheet
+        if self.live_groups:
+            data["groups"] = [sorted(g) for g in self.live_groups]
         return json.dumps(data, ensure_ascii=False, indent=1)
 
     @classmethod
@@ -299,7 +343,22 @@ class Document:
             sheet = Sheet.from_dict(data.get("sheet", {}))
         except ValueError as e:
             raise DocumentError(str(e)) from None
-        return cls(tuple(shapes), max(ids, default=0) + 1).with_sheet(sheet)
+        groups = _read_groups(data.get("groups", []), ids)
+        return cls(tuple(shapes), max(ids, default=0) + 1, groups=groups).with_sheet(sheet)
+
+
+def _read_groups(raw: Any, ids: Collection[int]) -> tuple[frozenset[int], ...]:
+    if not isinstance(raw, list) or not all(isinstance(g, list) for g in raw):
+        raise DocumentError("グループの一覧が正しくありません")
+    if any(type(i) is not int or i not in ids for g in raw for i in g):
+        raise DocumentError("グループに、図面にない図形が入っています")
+    groups = sorted(map(frozenset, raw), key=len, reverse=True)
+    inner: dict[int, int] = {}  # 図形ごとの、ここまでで最も内側のグループの番号
+    for k, group in enumerate(groups):
+        if len({inner.get(i) for i in group}) > 1:
+            raise DocumentError("グループの一部だけが重なっています")
+        inner.update(dict.fromkeys(group, k))
+    return tuple(groups)
 
 
 def _around(boxes: Sequence[BBox]) -> BBox | None:
