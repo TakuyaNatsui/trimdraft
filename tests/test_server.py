@@ -4,9 +4,10 @@ import io
 import json
 import threading
 import unittest
+from unittest import mock
 
 from trimdraft.clipboard import ClipboardError
-from trimdraft.model import SYMBOLS
+from trimdraft.model import SYMBOLS, Document, TextShape
 from trimdraft.server import AppServer
 
 
@@ -112,12 +113,26 @@ class ServerTest(unittest.TestCase):
         self.request("GET", "/api/document")
         self.assertFalse(self.event(type="saved")["dirty"])
 
+    def test_text_needs_fonts(self):
+        """フォントがなければ、文字を落とさずに断る。Web版は、fontsを見てフォントを読む許可を求める。"""
+        doc = Document().add(TextShape((0, 0), "A"))
+        self.assertEqual(self.request("POST", "/api/document", doc.to_json())[0], 200)
+        with mock.patch("trimdraft.files.emf.fonts", tuple), mock.patch("trimdraft.files.eps.fonts", tuple):
+            for path in ("/api/export/emf", "/api/export/eps"):
+                status, text = self.request("GET", path)
+                self.assertEqual((status, json.loads(text)["fonts"]), (400, True))
+            self.event(type="new")
+            self.draw_line()
+            reply = self.server.service.request("GET", "/api/export/emf")  # 文字がなければ要らない
+        self.assertEqual((reply.status, reply.content_type), (200, "image/emf"))
+        self.assertEqual(reply.body[40:44], b" EMF")
+
     def test_copy_to_other_software(self):
         copied = []
         self.draw_line()
         self.event(type="select_all")
         self.assertEqual(self.event(type="copy")["message"], "")  # Windowsでなければ、中だけのコピー
-        self.server.put_emf = copied.append
+        self.server.service.put_emf = copied.append
         self.assertIn("PowerPoint", self.event(type="copy")["message"])
         self.assertEqual(copied[0][40:44], b" EMF")
         self.assertEqual(self.event(type="state")["message"], "")
@@ -133,7 +148,7 @@ class ServerTest(unittest.TestCase):
             def fail(data, error=error):
                 raise error
 
-            self.server.put_emf = fail
+            self.server.service.put_emf = fail
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertIn(text, self.event(type="copy")["message"])
         self.assertEqual(len(self.event(type="paste")["scene"]["shapes"]), 2)  # 中では貼り付けられる

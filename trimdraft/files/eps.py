@@ -10,7 +10,7 @@ from collections.abc import Iterable
 
 from ..geometry import Chain, Point
 from ..model import Area, Document, Lettering, Stroke, pictures
-from .errors import FileError
+from .errors import FontError
 from .fonts import Contour, Font, fonts, layout
 from .page import Page, beziers, divided, drawing_page
 
@@ -112,7 +112,7 @@ class _Writer:
     def _text(self, step: Lettering) -> Iterable[str]:
         t = step.text
         if not fonts():
-            raise FileError("文字の形を読み取るフォントが見つかりません")
+            raise FontError
         placed = layout(t)
         size = placed.size * self.page.scale
         yield f"{_n(size * placed.squeeze)} {_n(size)} {self._at(t.at)} {_n(math.degrees(t.angle))} t"

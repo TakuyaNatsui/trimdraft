@@ -14,8 +14,8 @@ from struct import pack
 from ..geometry import Chain, Point
 from ..model import Area, Document, Lettering, Stroke, pictures
 from .emfplus import FINISH, Smooth
-from .errors import FileError
-from .fonts import layout
+from .errors import FileError, FontError
+from .fonts import fonts, layout
 from .page import Page, beziers, divided, drawing_page, parted
 
 # レコードの種類
@@ -211,6 +211,8 @@ class _Writer:
 
     def _text(self, step: Lettering) -> None:
         t = step.text
+        if not fonts():
+            raise FontError
         placed = layout(t)
         angle = round(math.degrees(t.angle) * 10) % 3600
         self._put(SETTEXTCOLOR, pack("<I", _color(step.color)))

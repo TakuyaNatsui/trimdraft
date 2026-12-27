@@ -7,11 +7,22 @@ Pure Python (standard library only), with a browser UI in Japanese.
 線のトリムや結合、図形の合成（和・差・積など）、寸法、直角に折れる配線に対応し、DXF・SVG・EPS に書き出せます。
 PowerPoint や Word には、コピーと貼り付けで図を渡せます（Windows だけ）。
 
+**[ブラウザで試す（インストール不要）](https://takuyanatsui.github.io/trimdraft/)**
+
 ![電気回路図を描いた画面](docs/circuit.png)
 
 ![機械図面を描いた画面](docs/mechanical.png)
 
 ## 起動
+
+### ブラウザだけで試す（Web 版）
+
+[https://takuyanatsui.github.io/trimdraft/](https://takuyanatsui.github.io/trimdraft/) を開きます。インストールは要りません。
+Python をブラウザの中で動かすため、図面のデータはどこにも送られません。初めて開くときは、準備に少し時間がかかります。
+
+- 図面は保存するまで残りません。ページを閉じる前に、「保存」で自分の PC に保存してください。
+- PowerPoint や Word には、コピーでは貼り付けられません。「書き出し」の EMF で保存し、「挿入」→「画像」で入れます。
+- 文字のある図を EPS や EMF に書き出すには、Chrome か Edge で、フォントの利用を許可してください。
 
 ### Windows で、Python を入れずに使う
 
@@ -213,6 +224,17 @@ python -m pip install nuitka
 python tools/build_exe.py
 ```
 
+## Web 版の作り方
+
+`dist/web` に、静的なサイトとして置けるファイルがそろいます。
+
+```powershell
+python tools/build_web.py
+```
+
+Python をブラウザで動かす [Pyodide](https://pyodide.org/)（MPL-2.0）は、開いたときに配信サイト（jsDelivr）から読み込みます。
+`main` に送った変更は、GitHub Actions が組み立てて公開します。
+
 ## 構成
 
 - `trimdraft/geometry` 線分・円弧、交点、線の編集（edit.py）、面の合成（region.py）、加工（finish.py）、楕円や曲線（smooth.py）、配線の経路（route.py）、ハッチングの線（hatch.py）の計算
@@ -220,9 +242,12 @@ python tools/build_exe.py
 - `trimdraft/files` SVGと印刷用のページ（svg.py）、EMF（emf.py）と、それに併記するEMF+（emfplus.py）、EPS（eps.py）、DXFの書き出し（dxf_write.py）と読み込み（dxf_read.py）、フォントの読み取り（fonts.py）
 - `trimdraft/clipboard.py` Windowsのクリップボード
 - `trimdraft/editor` 作図・選択・スナップなどの操作
+- `trimdraft/service.py` 画面からの要求に答える処理。サーバーと Web 版で共通
 - `trimdraft/server.py` ローカルWebサーバー
 - `trimdraft/web` 画面（描画と入力のみ）
+- `webapp` Web 版だけで使う部品
 - `tools/build_exe.py` Windows 用の EXE を作るスクリプト
+- `tools/build_web.py` Web 版を作るスクリプト
 
 ## ライセンス
 

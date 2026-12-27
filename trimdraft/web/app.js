@@ -25,6 +25,12 @@ let mouse = null; // 最後のマウス位置と修飾キー {sx, sy, shift, ctr
 
 const toScreen = (x, y) => [(x - view.left) * view.scale, (view.top - y) * view.scale];
 
+// Web版では、ブラウザの中で動くPythonに送る（webapp/web.js）
+const backend = window.trimdraft ?? {
+  request: (url, options) => fetch(url, options),
+  lost: "サーバーに接続できません。trimdraftが起動しているか確認してください。",
+};
+
 // --- サーバーとの通信 ---------------------------------------------------
 // 操作の順序を守るため1件ずつ送る。送信待ちのマウス移動は最新の1件だけ残す。
 
@@ -67,7 +73,7 @@ async function send(item) {
     ? [item.dxf ? "/api/import" : "/api/document", item.file]
     : ["/api/event", JSON.stringify({rev: state?.rev, event: item.event})];
   try {
-    const res = await fetch(url, {method: "POST", body});
+    const res = await backend.request(url, {method: "POST", body});
     const data = await res.json();
     if (!res.ok) {
       toast(data.error);
@@ -78,7 +84,7 @@ async function send(item) {
     return true;
   } catch (e) {
     console.error(e);
-    toast("サーバーに接続できません。trimdraftが起動しているか確認してください。");
+    toast(backend.lost);
     return false;
   }
 }
@@ -444,7 +450,7 @@ function openPopover(popover, button) {
 }
 
 async function buildGalleries() {
-  const {shapes, symbols} = await (await fetch("/api/gallery")).json();
+  const {shapes, symbols} = await (await backend.request("/api/gallery")).json();
   buildGallery($("gallery"), shapes);
   buildGallery($("symbol-gallery"), symbols);
 }
@@ -758,6 +764,7 @@ const EXPORT_TYPES = {
   dxf: [{description: "DXF (AutoCAD 2004形式)", accept: {"application/dxf": [".dxf"]}}],
   svg: [{description: "SVG", accept: {"image/svg+xml": [".svg"]}}],
   eps: [{description: "EPS", accept: {"application/postscript": [".eps"]}}],
+  emf: [{description: "EMF", accept: {"image/emf": [".emf"]}}],
 };
 const NEW_NAME = "図面.json";
 let fileHandle = null;
@@ -789,7 +796,7 @@ async function saveFile(saveAs) {
 // 送信待ちの操作を済ませてから、いまの図面を受け取る
 async function fetchDrawing(url) {
   await post({type: "state"});
-  const res = await fetch(url);
+  const res = await backend.request(url);
   if (!res.ok) throw new Error((await res.json()).error);
   return res.blob();
 }
@@ -817,8 +824,13 @@ async function exportFile(format) {
     const blob = await fetchDrawing(`/api/export/${format}`);
     let handle = null;
     if (window.showSaveFilePicker) {
-      handle = await showSaveFilePicker({suggestedName: name, types: EXPORT_TYPES[format]});
-      name = handle.name;
+      try {
+        handle = await showSaveFilePicker({suggestedName: name, types: EXPORT_TYPES[format]});
+        name = handle.name;
+      } catch (e) {
+        // 押してから時間がたつと、保存先の選択は開けない。ダウンロードにする
+        if (e.name !== "SecurityError") throw e;
+      }
     }
     await writeFile(handle, blob, name);
     toast(`${name} を書き出しました`);
